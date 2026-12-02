@@ -1,0 +1,169 @@
+"""Receipt rendering: on-screen, thermal (58/80 mm) HTML for browser printing, and PDF export."""
+import base64
+import html
+import io
+import textwrap
+import unicodedata
+from datetime import datetime
+import streamlit as st
+import streamlit.components.v1 as components
+from currency import D, fmt
+
+COLS = {58: 32, 80: 48}      # characters per line at the font size below
+FS = {58: 7.5, 80: 7}        # monospace font size in pt
+
+
+def _two(l, r, w):
+    l = l[:max(0, w - len(r) - 1)]
+    return l + " " * (w - len(l) - len(r)) + r
+
+
+def lines(o, w):
+    """Plain-text thermal layout as [(text, level)]; level 0 normal, 1 bold, 2 double-size (prominent)."""
+    cur, sh, P = o["currency"], o["shop"], o["params"]
+    n = lambda a: fmt(a, cur, False)
+    L = []
+
+    def wrap(t, lv=0, center=False, ind=""):
+        for s in textwrap.wrap(t, w - len(ind)) or [""]:
+            L.append((s.center(w).rstrip() if center else ind + s, lv))
+
+    wrap(sh["shop_name"].upper(), 1, True)
+    for t in (sh["address"], f"Tel: {sh['phone']}" if sh["phone"] else "", sh["email"],
+              f"Tax ID: {sh['tax_id']}" if sh["tax_id"] else ""):
+        if t:
+            wrap(t, 0, True)
+    L.append(("=" * w, 0))
+    dt = datetime.fromisoformat(o["created_at"])
+    for k, v in (("Receipt", o["receipt_no"]), ("Date", f"{dt:%Y-%m-%d %H:%M}"), ("Cashier", o["cashier"]),
+                 ("Customer", o["customer"]), ("Payment", o["payment_method"])):
+        if v:
+            L.append((_two(k + ":", str(v), w), 0))
+    L += [("-" * w, 0), (_two("ITEM", "TOTAL", w), 1), ("-" * w, 0)]
+    for i, it in enumerate(o["items"], 1):
+        wrap(f"{i}. {it['name']}", 0)
+        L.append((_two(f"   {it['qty']} x {n(it['price'])}", n(it["total"]), w), 0))
+        if D(it["disc"]) > 0:
+            L.append((_two("   Discount", "-" + n(it["disc"]), w), 0))
+        if it.get("note"):
+            wrap("* " + it["note"], 0, ind="   ")
+    L.append(("-" * w, 0))
+    L.append((_two("Subtotal", n(o["subtotal"]), w), 0))
+    L.append((_two("Total discount", ("-" if D(o["discount"]) > 0 else "") + n(o["discount"]), w), 0))
+    L.append((_two(f"Service ({P['service_pct']}%)", n(o["service"]), w), 0))
+    L.append((_two(f"Tax ({P['tax_pct']}%)", n(o["tax"]), w), 0))
+    L.append((_two("Other fees", n(o["other"]), w), 0))
+    L.append(("=" * w, 0))
+    L.append((_two("TOTAL", n(o["total"]), w // 2), 2))
+    L.append((f"Currency: {cur}", 1))
+    L.append((_two("Amount received", n(o["received"]), w), 0))
+    L.append((_two("Change due", n(o["change_due"]), w), 0))
+    if o["currency"] != o["base_currency"]:
+        L.append((f"Rate: 1 {o['base_currency']} = {float(D(o['rate'])):g} {cur}", 0))
+    L.append(("=" * w, 0))
+    wrap(sh["thanks"], 1, True)
+    if o["status"] != "Paid":
+        wrap(f"*** {o['status'].upper()} ***", 1, True)
+    return L
+
+
+def thermal_html(o, w):
+    L, fs, logo = lines(o, COLS[w]), FS[w], o["shop"].get("logo")
+    body = "".join(f'<div class="l{lv}">{html.escape(t) or "&nbsp;"}</div>' for t, lv in L)
+    img = (f'<div style="text-align:center"><img src="data:image/png;base64,{logo}" '
+           f'style="max-width:50%;max-height:14mm;filter:grayscale(1) contrast(200%)"></div>') if logo else ""
+    h = int(len(L) * fs * 1.25 * 1.34 + (80 if logo else 40) + 60)
+    page = f"""<html><head><meta charset="utf-8"><style>
+@page {{ size:{w}mm auto; margin:0; }}
+body {{ margin:0; background:#fff; color:#000; font-family:'Courier New',Courier,monospace; }}
+.r {{ width:{w - 4}mm; margin:0 auto; padding:2mm 0; font-size:{fs}pt; line-height:1.25; }}
+.r div {{ white-space:pre; overflow:hidden; }} .l1 {{ font-weight:bold; }} .l2 {{ font-size:2em; font-weight:bold; }}
+.bar {{ text-align:center; padding:8px; }} .bar button {{ font-size:16px; padding:10px 24px; cursor:pointer; }}
+@media print {{ .bar {{ display:none; }} body {{ width:{w}mm; }} }}
+@media screen {{ .r {{ border:1px dashed #999; margin-top:8px; }} }}
+</style></head><body><div class="bar"><button onclick="window.print()">🖨 PRINT RECEIPT ({w} mm)</button></div>
+<div class="r">{img}{body}</div></body></html>"""
+    return page, h
+
+
+def screen_html(o):
+    cur, sh, e = o["currency"], o["shop"], html.escape
+    n = lambda a: fmt(a, cur)
+    rows = "".join(f"<tr><td>{i}</td><td>{e(it['name'])}</td><td class=r>{it['qty']}</td><td class=r>{n(it['price'])}</td>"
+                   f"<td class=r>{n(it['disc'])}</td><td class=r>{n(it['total'])}</td><td>{e(it.get('note') or '')}</td></tr>"
+                   for i, it in enumerate(o["items"], 1))
+    logo = f'<img src="data:image/png;base64,{sh["logo"]}" style="max-height:60px"><br>' if sh.get("logo") else ""
+    P = o["params"]
+    sm = "".join(f"<tr><td>{k}</td><td class=r>{v}</td></tr>" for k, v in (
+        ("Subtotal", n(o["subtotal"])), ("Total discount", ("-" if D(o["discount"]) > 0 else "") + n(o["discount"])),
+        (f"Service charge ({P['service_pct']}%)", n(o["service"])), (f"Tax ({P['tax_pct']}%)", n(o["tax"])),
+        ("Other fees", n(o["other"]))))
+    rate = (f"<p class=m>Exchange rate used: 1 {o['base_currency']} = {float(D(o['rate'])):g} {cur}</p>"
+            if cur != o["base_currency"] else "")
+    page = f"""<html><head><meta charset="utf-8"><style>
+body{{font-family:Inter,Segoe UI,Arial,sans-serif;color:#222;margin:0;background:#fff}}
+.w{{max-width:680px;margin:auto;padding:18px}} h2{{margin:4px 0}} .c{{text-align:center}} .m{{color:#666;font-size:13px}}
+table{{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0}} th{{border-bottom:2px solid #222;text-align:left;padding:5px}}
+td{{padding:5px;border-bottom:1px solid #ddd}} .r{{text-align:right}}
+.tot{{background:#1f2a44;color:#fff;border-radius:10px;padding:12px 16px;display:flex;justify-content:space-between;font-size:24px;font-weight:800}}
+.bar{{text-align:center;padding:8px}} button{{font-size:16px;padding:10px 24px;cursor:pointer}}
+@media print{{.bar{{display:none}} .tot{{background:#fff;color:#000;border:2px solid #000}}}}
+</style></head><body><div class="bar"><button onclick="window.print()">🖨 Print</button></div><div class="w">
+<div class="c">{logo}<h2>{e(sh['shop_name'])}</h2><div class="m">{e(sh['address'])}<br>{e(sh['phone'])} · {e(sh['email'])}
+{('<br>Tax ID: ' + e(sh['tax_id'])) if sh['tax_id'] else ''}</div></div><hr>
+<div class="m">Receipt <b>{o['receipt_no']}</b> · {datetime.fromisoformat(o['created_at']):%Y-%m-%d %H:%M} · Cashier: {e(o['cashier'] or '')}
+· Customer: {e(o['customer'] or '-')} · Payment: {e(o['payment_method'])} · Status: {o['status']}</div>
+<table><tr><th>No.</th><th>Product</th><th class=r>Qty</th><th class=r>Unit price</th><th class=r>Discount</th><th class=r>Total</th><th>Note</th></tr>{rows}</table>
+<table style="width:55%;margin-left:auto">{sm}</table>
+<div class="tot"><span>TOTAL ({cur})</span><span>{n(o['total'])}</span></div>
+<table style="width:55%;margin-left:auto"><tr><td>Amount received</td><td class=r>{n(o['received'])}</td></tr>
+<tr><td>Change due</td><td class=r>{n(o['change_due'])}</td></tr></table>{rate}
+<p class="c"><b>{e(sh['thanks'])}</b></p></div></body></html>"""
+    return page, 760 + 34 * len(o["items"])
+
+
+def _ascii(t):
+    t = t.replace("đ", "d").replace("Đ", "D")
+    return unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode()
+
+
+def pdf_bytes(o, w):
+    from reportlab.lib.units import mm
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+    L, fs = lines(o, COLS[w]), FS[w]
+    lh = fs * 1.3
+    logo = o["shop"].get("logo")
+    H = sum(lh * (2 if lv == 2 else 1) for _, lv in L) + 24 + (44 if logo else 0)
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(w * mm, H))
+    y = H - 10
+    if logo:
+        try:
+            c.drawImage(ImageReader(io.BytesIO(base64.b64decode(logo))), w * mm / 2 - 30, y - 36, 60, 36,
+                        preserveAspectRatio=True, mask="auto")
+            y -= 42
+        except Exception:
+            pass
+    for t, lv in L:
+        size = fs * (2 if lv == 2 else 1)
+        y -= lh * (2 if lv == 2 else 1)
+        c.setFont("Courier-Bold" if lv else "Courier", size)
+        c.drawString(8, y + lh * 0.25, _ascii(t))
+    c.save()
+    return buf.getvalue()
+
+
+def receipt_panel(o, key="r"):
+    """Preview + print + PDF download for one order."""
+    mode = st.radio("Receipt layout", ["Screen", "58 mm thermal", "80 mm thermal"], horizontal=True, key=f"m_{key}")
+    if mode == "Screen":
+        page, h = screen_html(o)
+    else:
+        page, h = thermal_html(o, 58 if mode.startswith("58") else 80)
+    components.html(page, height=min(h, 1400), scrolling=True)
+    w = 58 if mode.startswith("58") else 80
+    st.download_button(f"⬇ Download PDF ({w} mm)", pdf_bytes(o, w), f"{o['receipt_no']}_{w}mm.pdf",
+                       "application/pdf", key=f"pdf_{key}")
+    if mode != "Screen":
+        st.caption("Tip: in the print dialog choose your thermal printer, set margins to *None* and scale to 100%.")
