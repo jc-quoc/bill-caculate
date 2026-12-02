@@ -1,0 +1,95 @@
+"""SQLite persistence: schema, sample data, settings."""
+import json
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+
+DB = Path(__file__).with_name("pos.db")
+PAYMENTS = ["Cash", "Credit Card", "Debit Card", "Bank Transfer", "QR Payment", "E-wallet", "Other"]
+DEFAULTS = {"shop_name": "Sweet Corner Café & Bakery", "address": "123 Nguyen Hue, District 1, Ho Chi Minh City",
+            "phone": "+84 28 1234 5678", "email": "hello@sweetcorner.vn", "tax_id": "", "logo": "",
+            "thanks": "Thank you! See you again.", "cashier": "Cashier 1", "default_currency": "VND",
+            "tax_pct": "0", "service_pct": "0", "prefix": "R", "rates": {}}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY, sku TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+  category TEXT NOT NULL, price TEXT NOT NULL CHECK(CAST(price AS REAL)>=0),
+  stock INTEGER NOT NULL DEFAULT 0 CHECK(stock>=0), image TEXT DEFAULT '', options TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY, receipt_no TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL,
+  cashier TEXT, customer TEXT, payment_method TEXT, currency TEXT, base_currency TEXT, rate TEXT, subtotal TEXT,
+  discount TEXT, service TEXT, tax TEXT, other TEXT, total TEXT, received TEXT, change_due TEXT,
+  status TEXT DEFAULT 'Paid', items TEXT, params TEXT, shop TEXT);
+CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
+"""
+
+_TEA = "Size: M=0, L=8000\nTopping: None=0, Pearl=7000, Pudding=8000\nSugar: 100%=0, 70%=0, 50%=0, 0%=0"
+_COF = "Size: M=0, L=8000\nSugar: Normal=0, Less=0, None=0"
+SAMPLE = [  # sku, name, category, price (VND), stock, options
+    ("MT-001", "Classic Milk Tea", "Milk Tea", 35000, 100, _TEA), ("MT-002", "Taro Milk Tea", "Milk Tea", 40000, 100, _TEA),
+    ("MT-003", "Matcha Milk Tea", "Milk Tea", 42000, 100, _TEA),
+    ("CF-001", "Black Coffee", "Coffee", 25000, 100, _COF), ("CF-002", "Vietnamese Milk Coffee", "Coffee", 30000, 100, _COF),
+    ("CF-003", "Latte", "Coffee", 45000, 100, "Size: M=0, L=8000\nMilk: Dairy=0, Oat=10000"),
+    ("DN-001", "Glazed Donut", "Donut", 22000, 40, ""), ("DN-002", "Chocolate Donut", "Donut", 25000, 40, ""),
+    ("LF-001", "Ladyfinger Biscuits Box", "Ladyfinger Biscuits", 55000, 30, ""),
+    ("LF-002", "Ladyfinger Tiramisu Cup", "Ladyfinger Biscuits", 65000, 25, ""),
+    ("CK-001", "Cheesecake Slice", "Cakes & Pastries", 48000, 20, ""), ("CK-002", "Chocolate Cake Slice", "Cakes & Pastries", 45000, 20, ""),
+    ("BK-001", "Butter Croissant", "Bakery", 30000, 35, ""), ("BK-002", "Baguette", "Bakery", 18000, 35, ""),
+    ("SD-001", "Cola Can", "Soft Drinks", 15000, 80, ""), ("SD-002", "Sparkling Water", "Soft Drinks", 12000, 80, ""),
+    ("DS-001", "Crème Caramel", "Desserts", 28000, 30, ""), ("DS-002", "Panna Cotta", "Desserts", 38000, 30, ""),
+    ("OT-001", "Paper Gift Bag", "Other Products", 2000, 200, ""),
+]
+
+
+@contextmanager
+def conn():
+    c = sqlite3.connect(DB)
+    c.row_factory = sqlite3.Row
+    try:
+        yield c
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+
+
+def q(sql, args=()):
+    with conn() as c:
+        return [dict(r) for r in c.execute(sql, args).fetchall()]
+
+
+def x(sql, args=()):
+    with conn() as c:
+        return c.execute(sql, args).lastrowid
+
+
+def init():
+    with conn() as c:
+        c.executescript(SCHEMA)
+        if not c.execute("SELECT 1 FROM products LIMIT 1").fetchone():
+            c.executemany("INSERT INTO products(sku,name,category,price,stock,options) VALUES(?,?,?,?,?,?)",
+                          [(a, b, cat, str(p), s, o) for a, b, cat, p, s, o in SAMPLE])
+
+
+def settings():
+    s = dict(DEFAULTS)
+    for r in q("SELECT k,v FROM settings"):
+        s[r["k"]] = json.loads(r["v"])
+    return s
+
+
+def save_settings(d):
+    with conn() as c:
+        for k, v in d.items():
+            c.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))
+
+
+def get_order(receipt_no):
+    r = q("SELECT * FROM orders WHERE receipt_no=?", (receipt_no,))
+    if not r:
+        return None
+    o = r[0]
+    for k in ("items", "params", "shop"):
+        o[k] = json.loads(o[k])
+    return o
