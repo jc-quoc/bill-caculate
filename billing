@@ -1,0 +1,225 @@
+"""Billing: Decimal calculations, checkout transaction, and the Billing page."""
+import base64
+import json
+from datetime import datetime
+from decimal import Decimal
+import streamlit as st
+import database as db
+from currency import CUR, D, q, fmt, all_rates, convert, rate
+from products import CATEGORIES, parse_options, search
+from receipt import receipt_panel
+
+
+def calc(lines, cur, disc_type, disc_val, tax_pct, svc_pct, other):
+    """Line discounts -> order discount -> service & tax on the net amount -> other fees. All Decimal."""
+    gross = line_disc = Decimal(0)
+    out = []
+    for l in lines:
+        qty, price = int(l["qty"]), q(l["price"], cur)
+        if qty < 1 or price < 0:
+            raise ValueError("Quantity must be at least 1 and prices cannot be negative.")
+        g = q(price * qty, cur)
+        d = q(g * D(l["disc_pct"]) / 100, cur)
+        out.append({**l, "qty": qty, "price": price, "disc": d, "total": g - d})
+        gross += g
+        line_disc += d
+    sub = gross - line_disc
+    od = q(sub * D(disc_val) / 100, cur) if disc_type == "%" else q(disc_val, cur)
+    od = min(od, sub)
+    net = sub - od
+    svc, tax, oth = q(net * D(svc_pct) / 100, cur), q(net * D(tax_pct) / 100, cur), q(other, cur)
+    return dict(lines=out, gross=gross, line_discount=line_disc, order_discount=od, discount=line_disc + od,
+                net=net, service=svc, tax=tax, other=oth, total=net + svc + tax + oth)
+
+
+def checkout(S, cur, base, rates, res, meta):
+    now = datetime.now()
+    prefix = f"{S['prefix']}{now:%Y%m%d}"
+    keys = ("sku", "name", "category", "qty", "price", "disc", "total", "note")
+    items = [{k: (str(l[k]) if isinstance(l[k], Decimal) else l[k]) for k in keys} for l in res["lines"]]
+    need = {}
+    for it in items:
+        if it["sku"] != "CUSTOM":
+            need[it["sku"]] = need.get(it["sku"], 0) + it["qty"]
+    with db.conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        for sku, n in need.items():
+            r = c.execute("SELECT name, stock FROM products WHERE sku=?", (sku,)).fetchone()
+            if r and n > r["stock"]:
+                raise ValueError(f"Not enough stock for {r['name']} (available: {r['stock']}).")
+        last = c.execute("SELECT receipt_no FROM orders WHERE receipt_no LIKE ? ORDER BY receipt_no DESC LIMIT 1",
+                         (prefix + "-%",)).fetchone()
+        rn = f"{prefix}-{(int(last[0].rsplit('-', 1)[1]) + 1) if last else 1:04d}"
+        shop = {k: S[k] for k in ("shop_name", "address", "phone", "email", "tax_id", "logo", "thanks")}
+        row = dict(receipt_no=rn, created_at=now.isoformat(timespec="seconds"), cashier=meta["cashier"],
+                   customer=meta["customer"], payment_method=meta["method"], currency=cur, base_currency=base,
+                   rate=str(rate(rates, base, cur)), subtotal=str(res["gross"]), discount=str(res["discount"]),
+                   service=str(res["service"]), tax=str(res["tax"]), other=str(res["other"]), total=str(res["total"]),
+                   received=str(meta["received"]), change_due=str(meta["change"]), status="Paid",
+                   items=json.dumps(items), params=json.dumps(meta["params"]), shop=json.dumps(shop))
+        c.execute(f"INSERT INTO orders({','.join(row)}) VALUES({','.join(':' + k for k in row)})", row)
+        for sku, n in need.items():
+            c.execute("UPDATE products SET stock=stock-? WHERE sku=?", (n, sku))
+    return rn
+
+
+# ---- cart helpers (widget keys hold the live values: q_/p_/d_/n_ + line id) ----
+def add_line(sku, name, category, price, note=""):
+    ss = st.session_state
+    uid = f"{sku}|{name}|{price}"
+    if any(l["uid"] == uid for l in ss.cart):
+        ss[f"q_{uid}"] += 1
+        return
+    ss.cart.append(dict(uid=uid, sku=sku, name=name, category=category))
+    ss[f"q_{uid}"], ss[f"p_{uid}"], ss[f"d_{uid}"], ss[f"n_{uid}"] = 1, float(price), 0.0, note
+
+
+def add_product(p, cur, base, rates):
+    price, labels = D(p["price"]), []
+    for g, _ in parse_options(p["options"]).items():
+        lab, add = st.session_state[f"o_{p['sku']}_{g}"]
+        price += add
+        labels.append(lab)
+    add_line(p["sku"], p["name"] + (f" ({', '.join(labels)})" if labels else ""), p["category"],
+             convert(price, base, cur, rates))
+
+
+def remove_line(uid):
+    ss = st.session_state
+    ss.cart = [l for l in ss.cart if l["uid"] != uid]
+    for k in "qpdn":
+        ss.pop(f"{k}_{uid}", None)
+
+
+def clear_cart():
+    for l in list(st.session_state.cart):
+        remove_line(l["uid"])
+    for k in ("recv", "cust", "disc_val", "other_fee"):
+        st.session_state.pop(k, None)
+
+
+def set_recv(v):
+    st.session_state["recv"] = float(v)
+
+
+def page_billing():
+    S = db.settings()
+    base, rates = S["default_currency"], all_rates(S)
+    ss = st.session_state
+    ss.setdefault("cart", [])
+    st.title("🛒 New order")
+    t = st.columns([2, 4])
+    cur = t[0].selectbox("Billing currency", list(CUR), index=list(CUR).index(base), key="bill_cur",
+                         format_func=lambda c: f"{c} — {CUR[c][2]}", disabled=bool(ss.cart),
+                         help="Locked while the cart has items, so the transaction currency never changes silently.")
+    dec = CUR[cur][1]
+    step, pf = (1.0, "%.0f") if dec == 0 else (0.01, "%.2f")
+    if cur == base:
+        t[1].info(f"Prices are in {cur} (shop currency).")
+    else:
+        t[1].warning(f"Converted from {base}: 1 {base} = {float(rate(rates, base, cur)):,.6g} {cur}. "
+                     f"The order will be saved in {cur} with this rate.")
+    left, right = st.columns([3, 2], gap="large")
+
+    with left:
+        c1, c2 = st.columns([3, 2])
+        text = c1.text_input("🔍 Search products", key="bsearch")
+        cat = c2.selectbox("Category", ["All"] + CATEGORIES, key="bcat")
+        prods = search(text, cat)
+        cols = st.columns(3)
+        for i, p in enumerate(prods):
+            with cols[i % 3], st.container(border=True):
+                if p["image"]:
+                    st.image(base64.b64decode(p["image"]))
+                st.markdown(f"**{p['name']}**")
+                st.caption(f"{p['sku']} · stock {p['stock']}")
+                for g, ch in parse_options(p["options"]).items():
+                    st.selectbox(g, ch, key=f"o_{p['sku']}_{g}", format_func=lambda c: c[0] + (
+                        f" (+{fmt(convert(c[1], base, cur, rates), cur)})" if c[1] else ""))
+                st.markdown(f"#### {fmt(convert(p['price'], base, cur, rates), cur)}")
+                st.button("➕ Add", key=f"a_{p['sku']}", on_click=add_product, args=(p, cur, base, rates),
+                          disabled=p["stock"] <= 0)
+        if not prods:
+            st.info("No products found.")
+
+    with right:
+        st.subheader("Current order")
+        with st.expander("➕ Custom item / manual price"):
+            with st.form("custom", clear_on_submit=True):
+                cn = st.text_input("Item name")
+                cp = st.number_input(f"Price ({cur})", min_value=0.0, step=step, format=pf)
+                if st.form_submit_button("Add custom item") and cn.strip():
+                    add_line("CUSTOM", cn.strip(), "Other Products", q(cp, cur))
+                    st.rerun()
+        if not ss.cart:
+            st.info("Cart is empty — tap ➕ Add on a product.")
+        lines = []
+        for l in list(ss.cart):
+            u = l["uid"]
+            with st.container(border=True):
+                a, b = st.columns([5, 1])
+                a.markdown(f"**{l['name']}**")
+                b.button("🗑", key=f"x_{u}", on_click=remove_line, args=(u,))
+                c = st.columns([1.2, 1.6, 1.2])
+                c[0].number_input("Qty", min_value=1, step=1, key=f"q_{u}")
+                c[1].number_input("Price", min_value=0.0, step=step, format=pf, key=f"p_{u}")
+                c[2].number_input("Disc %", min_value=0.0, max_value=100.0, step=5.0, key=f"d_{u}")
+                st.text_input("Note", key=f"n_{u}", placeholder="Special note (optional)", label_visibility="collapsed")
+                lines.append(dict(l, qty=ss[f"q_{u}"], price=ss[f"p_{u}"], disc_pct=ss[f"d_{u}"], note=ss[f"n_{u}"]))
+
+        c = st.columns(2)
+        dt = c[0].radio("Order discount", ["%", "Fixed"], horizontal=True, key="disc_type")
+        dv = c[1].number_input("Discount value", min_value=0.0, step=1.0 if dt == "%" or dec == 0 else 0.01, key="disc_val")
+        c = st.columns(3)
+        tax = c[0].number_input("Tax %", 0.0, 100.0, float(D(S["tax_pct"])), 0.5, key="tax")
+        svc = c[1].number_input("Service %", 0.0, 100.0, float(D(S["service_pct"])), 0.5, key="svc")
+        oth = c[2].number_input("Other fee", min_value=0.0, step=step, format=pf, key="other_fee")
+        try:
+            res = calc(lines, cur, dt, dv, tax, svc, oth)
+        except ValueError as e:
+            st.error(str(e))
+            return
+        n = lambda a: fmt(a, cur)
+        rows = [("Subtotal", res["gross"]), ("Total discount", res["discount"]), (f"Service ({svc:g}%)", res["service"]),
+                (f"Tax ({tax:g}%)", res["tax"]), ("Other fees", res["other"])]
+        st.markdown('<div class="totalbox">' + "".join(
+            f'<div class="sumrow" style="color:#c9d3ea"><span>{k}</span><span>{n(v)}</span></div>' for k, v in rows)
+            + f'<div class="big">{n(res["total"])}</div></div>', unsafe_allow_html=True)
+
+        cust = st.text_input("Customer name (optional)", key="cust")
+        cashier = st.text_input("Cashier", S["cashier"], key="cashier")
+        method = st.selectbox("Payment method", db.PAYMENTS, key="pay")
+        if method == "Cash":
+            r1, r2 = st.columns([3, 2])
+            recv = r1.number_input("Amount received", min_value=0.0, step=step, format=pf, key="recv")
+            r2.button("Exact", on_click=set_recv, args=(res["total"],))
+            received = q(recv, cur)
+        else:
+            received = res["total"]
+        change = max(received - res["total"], Decimal(0))
+        st.metric("Change due", n(change))
+        if st.button("✅ CHARGE & CREATE RECEIPT", type="primary"):
+            try:
+                if not lines:
+                    raise ValueError("Add at least one item.")
+                if received < res["total"]:
+                    raise ValueError("Amount received is less than the total.")
+                rn = checkout(S, cur, base, rates, res, dict(
+                    cashier=cashier, customer=cust.strip(), method=method, received=received, change=change,
+                    params=dict(tax_pct=f"{tax:g}", service_pct=f"{svc:g}", discount=f"{dv:g}{'%' if dt == '%' else ''}")))
+            except ValueError as e:
+                st.error(str(e))
+            except Exception as e:  # database errors
+                st.error(f"Could not save the order: {e}")
+            else:
+                clear_cart()
+                ss.last = rn
+                st.toast(f"Order {rn} saved", icon="✅")
+                st.rerun()
+
+    if ss.get("last"):
+        o = db.get_order(ss.last)
+        if o:
+            st.divider()
+            st.success(f"Order {o['receipt_no']} completed")
+            receipt_panel(o, "last")
