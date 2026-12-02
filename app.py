@@ -12,6 +12,7 @@ import sqlite3
 import textwrap
 import unicodedata
 import urllib.request
+from urllib.parse import quote
 from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -24,19 +25,207 @@ import streamlit.components.v1 as components
 
 
 # ======================================================================
-# CSS
+# THEME (bear colours, cute background) + ILLUSTRATIONS + LOGO
 # ======================================================================
+def _paw(x, y, r):
+    return (f'<g fill="#B07A4F" opacity=".17" transform="translate({x} {y}) rotate({r})"><ellipse cx="0" cy="7" rx="10" ry="8"/>'
+            '<circle cx="-11" cy="-6" r="4"/><circle cx="-4" cy="-13" r="4"/><circle cx="4" cy="-13" r="4"/><circle cx="11" cy="-6" r="4"/></g>')
+
+
+_TILE = ('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160">' + _paw(34, 40, -18) + _paw(112, 108, 22)
+         + '<path d="M122 30c-4-6-12-2-8 4 3 4 8 7 8 7s5-3 8-7c4-6-4-10-8-4z" fill="#F4A6A6" opacity=".3"/>'
+         + '<circle cx="40" cy="118" r="3" fill="#F2C14E" opacity=".35"/><circle cx="86" cy="64" r="2.5" fill="#F4A6A6" opacity=".35"/></svg>')
+PAW_URI = "data:image/svg+xml," + quote(_TILE)
+
 CSS = """
-html, body, [class*="css"] { font-family: "Inter", "Segoe UI", system-ui, sans-serif; }
-[data-testid="stSidebar"] { background: #1f2a44; }
-[data-testid="stSidebar"] * { color: #f1f4fb !important; }
-.stButton > button, .stDownloadButton > button { width: 100%; min-height: 2.8rem; font-weight: 600; border-radius: 10px; }
-div[data-testid="stVerticalBlockBorderWrapper"] { border-radius: 14px; }
-.totalbox { background:#1f2a44; color:#fff; border-radius:14px; padding:14px 18px; margin:8px 0; }
-.totalbox .big { font-size:2rem; font-weight:800; text-align:right; }
-.sumrow { display:flex; justify-content:space-between; padding:2px 0; color:#445; }
-@media (max-width: 1100px) { .totalbox .big { font-size:1.6rem; } }
-"""
+@import url('https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap');
+html, body, .stApp, [class*="css"] { font-family:'Quicksand','Segoe UI',system-ui,sans-serif; }
+.stApp { background-color:#FFF6E9; background-image:url("__PAW__"), linear-gradient(180deg,#FFF6E9 0%,#FDE9D3 100%); background-attachment:fixed; }
+[data-testid="stHeader"] { background:transparent; }
+h1,h2,h3,h4 { color:#5C3B26 !important; font-weight:700 !important; }
+[data-testid="stSidebar"] { background:linear-gradient(180deg,#8B5E3C 0%,#5C3B26 100%); }
+[data-testid="stSidebar"] * { color:#FFF6E9 !important; }
+.sb { display:flex; align-items:center; gap:10px; font-weight:700; font-size:1.1rem; margin-bottom:10px; }
+.sb img { width:48px; height:48px; border-radius:50%; background:#FFF6E9; padding:3px; object-fit:contain; }
+.hdr { display:flex; align-items:center; gap:14px; background:linear-gradient(90deg,#8B5E3C,#B07A4F 60%,#D9A066); color:#FFF6E9;
+       border-radius:24px; padding:12px 22px; margin-bottom:14px; box-shadow:0 6px 18px rgba(92,59,38,.25); }
+.hdr img { height:66px; width:66px; border-radius:50%; background:#FFF6E9; padding:4px; object-fit:contain; flex:none; }
+.hdr .hn { font-size:1.7rem; font-weight:700; line-height:1.2; }
+.hdr small { opacity:.92; }
+.stButton > button, .stDownloadButton > button { width:100%; min-height:2.8rem; font-weight:700; border-radius:14px;
+       background:#F6E3CC; color:#5C3B26; border:2px solid #D9A066; transition:.15s; }
+.stButton > button:hover, .stDownloadButton > button:hover { background:#F2C14E; border-color:#8B5E3C; color:#5C3B26; transform:translateY(-1px); }
+.stButton > button[kind="primary"], button[data-testid="stBaseButton-primary"] { background:linear-gradient(90deg,#8B5E3C,#B07A4F); color:#fff; border:none; }
+button[data-testid="stBaseButton-primary"]:hover { filter:brightness(1.12); color:#fff; }
+div[data-testid="stVerticalBlockBorderWrapper"] { border-radius:20px; border-color:#EBCFA9; background:rgba(255,255,255,.72); box-shadow:0 3px 10px rgba(139,94,60,.10); }
+[data-testid="stMetric"] { background:#fff; border-radius:16px; border-left:6px solid #D9A066; padding:10px 14px; box-shadow:0 2px 8px rgba(139,94,60,.12); }
+[data-baseweb="input"] > div, [data-baseweb="select"] > div, textarea { background:#FFFDF8 !important; border-radius:12px !important; }
+.totalbox { background:linear-gradient(135deg,#8B5E3C,#5C3B26); color:#FFF6E9; border-radius:20px; padding:14px 18px; margin:8px 0; }
+.totalbox .big { font-size:2rem; font-weight:800; text-align:right; color:#F2C14E; }
+.sumrow { display:flex; justify-content:space-between; padding:2px 0; }
+.pimg { width:100%; aspect-ratio:1/1; object-fit:contain; border-radius:18px; display:block; margin-bottom:6px; }
+.pname { font-weight:700; color:#5C3B26; font-size:1.02rem; margin:2px 0 4px; }
+.chip { display:inline-block; font-size:.72rem; padding:2px 9px; border-radius:99px; background:#F6E3CC; color:#5C3B26; font-weight:600; }
+.chip.ok { background:#CDEBCB; color:#2F6B34; } .chip.low { background:#F8C9C9; color:#9B2C2C; }
+.price { font-size:1.2rem; font-weight:800; color:#B5532F; margin:6px 0; }
+@media (max-width: 1100px) { .totalbox .big { font-size:1.6rem; } .hdr .hn { font-size:1.3rem; } }
+""".replace("__PAW__", PAW_URI)
+
+INK = "#4B2E1E"
+ST = f'stroke="{INK}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"'
+_p = lambda d, f, x="": f'<path d="{d}" fill="{f}" {x}/>'
+_r = lambda x, y, w, h, rx, f, e="": f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" fill="{f}" {e}/>'
+_c = lambda x, y, r, f, e="": f'<circle cx="{x}" cy="{y}" r="{r}" fill="{f}" {e}/>'
+_e = lambda x, y, rx, ry, f, e="": f'<ellipse cx="{x}" cy="{y}" rx="{rx}" ry="{ry}" fill="{f}" {e}/>'
+
+
+def _face(cx, cy, s=1.0):
+    return (_e(cx - 9 * s, cy, 2.6 * s, 3.2 * s, INK) + _e(cx + 9 * s, cy, 2.6 * s, 3.2 * s, INK)
+            + f'<path d="M{cx - 4 * s} {cy + 6 * s}Q{cx} {cy + 10 * s} {cx + 4 * s} {cy + 6 * s}" stroke="{INK}" stroke-width="{2 * s}" fill="none" stroke-linecap="round"/>'
+            + _e(cx - 16 * s, cy + 6 * s, 5 * s, 3 * s, "#F4A6A6", 'opacity=".8"') + _e(cx + 16 * s, cy + 6 * s, 5 * s, 3 * s, "#F4A6A6", 'opacity=".8"'))
+
+
+def _cup(liq, pearls=False):
+    s = '<rect x="108" y="18" width="9" height="56" rx="4" fill="#F28C8C" transform="rotate(10 112 46)"/>'
+    s += _p("M55.5 100L144.5 100L135 176Q134 184 126 184L74 184Q66 184 65 176Z", liq)
+    s += _p("M52 72L148 72L135 176Q134 184 126 184L74 184Q66 184 65 176Z", "none", ST) + _r(46, 62, 108, 14, 7, "#FFFFFF", ST)
+    if pearls:
+        for x, y in [(78, 176), (92, 178), (106, 176), (120, 177), (86, 166), (100, 167), (114, 166)]:
+            s += _c(x, y, 6, "#3B2418")
+    return s + _face(100, 130)
+
+
+def _mug(col, heart=False):
+    h = "M142 100Q172 98 168 126Q164 150 138 148"
+    s = _p(h, "none", f'stroke="{INK}" stroke-width="13" stroke-linecap="round"') + _p(h, "none", 'stroke="#FFF6E9" stroke-width="6" stroke-linecap="round"')
+    s += _p("M48 86H142V138Q142 174 108 174H82Q48 174 48 138Z", "#FFF6E9", ST) + _e(95, 86, 47, 10, col, ST)
+    if heart:
+        s += _p("M95 87C90 80 83 84 87 88C89 90 95 93 95 93C95 93 101 90 103 88C107 84 100 80 95 87Z", "#FFF6E9")
+    for dx in (0, 24):
+        s += _p(f"M{78 + dx} 68Q{70 + dx} 56 {78 + dx} 44Q{86 + dx} 32 {78 + dx} 22", "none", 'stroke="#C9A07A" stroke-width="4" stroke-linecap="round" opacity=".8"')
+    return s + _face(95, 134)
+
+
+def _donut(glaze, bg):
+    s = _e(100, 104, 72, 64, "#E3A869", ST) + _e(100, 98, 63, 54, glaze, ST) + _e(100, 96, 21, 16, bg, ST)
+    for x, y, r, c in [(60, 84, -30, "#fff"), (78, 62, 20, "#FFD54F"), (128, 64, -25, "#7EC8E3"), (144, 92, 40, "#fff"),
+                       (68, 118, 10, "#FF8FB1"), (138, 122, -35, "#FFD54F"), (100, 66, 0, "#FF8FB1")]:
+        s += _r(x - 6, y - 2, 12, 4, 2, c, f'transform="rotate({r} {x} {y})"')
+    return s + _face(100, 134, .8)
+
+
+def _box():
+    s = "".join(_r(56 + i * 17, 36 + (i % 2) * 8, 15, 80, 7, "#E9B96E", ST) for i in range(5))
+    s += _r(44, 98, 112, 78, 10, "#E85D75", ST) + _r(44, 112, 112, 18, 0, "#FFF6E9", ST)
+    for x in (70, 100, 130):
+        s += _p(f"M{x} 124c-4-6-10-2-7 3c2 3 7 5 7 5s5-2 7-5c3-5-3-9-7-3z", "#E85D75")
+    return s + _face(100, 154, .9)
+
+
+def _tiramisu():
+    s = _r(104, 30, 15, 66, 7, "#E9B96E", f'transform="rotate(16 112 63)" {ST}')
+    s += _p("M60 80H140L136 112H64Z", "#FFF1D6") + _p("M64 112H136L134 142H66Z", "#C98F58") + _p("M66 142H134L132 168H68Z", "#FFF1D6")
+    s += _p("M58 70H142L134 168Q133 176 125 176H75Q67 176 66 168Z", "#FFFFFF", f'fill-opacity=".25" {ST}') + _r(58, 66, 84, 14, 7, "#6B3E26", ST)
+    return s + _face(100, 124, .85)
+
+
+def _cake(sponge, frost, fruit):
+    s = _r(42, 100, 116, 72, 12, sponge, ST) + _r(42, 126, 116, 12, 0, "#FFF6E9", ST) + _r(38, 86, 124, 24, 12, frost, ST)
+    s += _e(60, 112, 8, 8, frost) + _e(104, 114, 8, 10, frost) + _e(140, 112, 7, 7, frost)
+    s += _c(100, 76, 12, fruit, ST) + _p("M100 64Q110 54 118 60Q110 68 100 64Z", "#6BBF6B", ST)
+    return s + _face(100, 156, .9)
+
+
+def _croissant():
+    s = _p("M26 132Q34 62 100 60Q166 62 174 132Q150 112 128 120Q100 130 72 120Q50 112 26 132Z", "#E3A24F", ST)
+    for d in ("M72 120Q74 90 88 64", "M128 120Q126 90 112 64"):
+        s += _p(d, "none", 'stroke="#B97A2E" stroke-width="3" stroke-linecap="round"')
+    s += _p("M40 118Q50 86 78 74", "none", 'stroke="#F6D79A" stroke-width="5" stroke-linecap="round" opacity=".7"')
+    return s + _face(100, 104, .8)
+
+
+def _baguette():
+    g = _r(14, 74, 172, 52, 26, "#E3A24F", ST)
+    for x in (36, 56, 144, 164):
+        g += _e(x, 96, 7, 3.5, "#F6D79A", f'transform="rotate(-25 {x} 96)"')
+    return f'<g transform="rotate(-24 100 100)">{g}{_face(100, 102, .8)}</g>'
+
+
+def _can(col):
+    s = _r(60, 36, 80, 136, 14, col, ST) + _e(100, 38, 40, 7, "#D9D9D9", ST) + _r(60, 90, 80, 48, 0, "#FFF6E9", ST)
+    return s + _r(70, 52, 8, 100, 4, "#FFFFFF", 'opacity=".35"') + _face(100, 112, .9)
+
+
+def _bottle(col):
+    body = "M88 30H112V50Q112 58 124 70Q136 82 136 100V170Q136 180 126 180H74Q64 180 64 170V100Q64 82 76 70Q88 58 88 50Z"
+    s = _p(body, col, ST) + _r(86, 18, 28, 14, 4, "#4A90D9", ST) + _r(65, 104, 70, 44, 0, "#FFFFFF", 'opacity=".9"')
+    return s + _c(80, 92, 3, "#fff", 'opacity=".8"') + _c(120, 84, 2.5, "#fff", 'opacity=".8"') + _face(100, 124, .9)
+
+
+def _pudding(body, sauce, berry=False):
+    s = _e(100, 160, 74, 14, "#FFFFFF", ST) + _p("M50 156Q50 92 100 92Q150 92 150 156Z", body, ST)
+    s += _p("M57 124Q60 96 100 94Q140 96 143 124Q132 114 123 128Q114 114 100 126Q86 114 77 128Q68 114 57 124Z", sauce)
+    if berry:
+        s += _c(100, 86, 9, "#D9456B", ST) + _p("M100 77Q108 70 114 74Q108 80 100 77Z", "#6BBF6B", ST)
+    return s + _face(100, 141, .85)
+
+
+def _bag():
+    s = _p("M80 76Q80 40 100 40Q120 40 120 76", "none", f'stroke="{INK}" stroke-width="5" stroke-linecap="round"')
+    s += _r(50, 70, 100, 108, 10, "#E9B27A", ST)
+    s += _p("M100 112C92 102 80 108 86 116C90 122 100 128 100 128C100 128 110 122 114 116C120 108 108 102 100 112Z", "#E85D75")
+    return s + _face(100, 152)
+
+
+BG = {"Milk Tea": "#FDE8D3", "Coffee": "#F3E0CC", "Donut": "#FFE1EA", "Ladyfinger Biscuits": "#FFF0C9", "Cakes & Pastries": "#F9E0E8",
+      "Bakery": "#FCE9C8", "Soft Drinks": "#DDF0F7", "Desserts": "#F6E6F5", "Other Products": "#E8F1DD"}
+_DECOR = (_c(28, 34, 5, "#fff", 'opacity=".8"') + _c(170, 48, 3.5, "#fff", 'opacity=".8"') + _c(164, 172, 5, "#fff", 'opacity=".7"')
+          + _p("M30 168l3-8 3 8 8 3-8 3-3 8-3-8-8-3z", "#fff", 'opacity=".8"'))
+
+
+def product_svg(name, category):
+    n, bg = name.lower(), BG.get(category, "#F6E3CC")
+    if category == "Milk Tea":
+        d = _cup("#C9A7E8" if "taro" in n else "#A9D18E" if "matcha" in n else "#D9B28A", True)
+    elif category == "Coffee":
+        d = _mug("#3B2418" if "black" in n else "#C9A07A" if "latte" in n else "#A8764B", "latte" in n)
+    elif category == "Donut":
+        d = _donut("#6B3E26" if "choc" in n else "#FFD98E" if "glaz" in n else "#F8A5C2", bg)
+    elif category == "Ladyfinger Biscuits":
+        d = _tiramisu() if ("tiramisu" in n or "cup" in n) else _box()
+    elif category == "Cakes & Pastries":
+        d = _cake("#7A4A2E", "#4B2E1E", "#E8454F") if "choc" in n else _cake("#FFE9A8", "#FFF6E9", "#E8454F")
+    elif category == "Bakery":
+        d = _baguette() if "baguette" in n else _croissant()
+    elif category == "Soft Drinks":
+        d = _bottle("#BFE6F5") if ("water" in n or "sparkling" in n) else _can("#D64545")
+    elif category == "Desserts":
+        d = _pudding("#FFFFFF", "#D9456B", True) if ("panna" in n or "cotta" in n) else _pudding("#F6C873", "#A8581F")
+    else:
+        d = _bag()
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><rect width="200" height="200" rx="28" fill="{bg}"/>{_DECOR}{d}</svg>'
+
+
+def svg_uri(svg):
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
+
+
+def product_img(p):
+    """Uploaded photo if the product has one, otherwise the built-in illustration."""
+    src = ("data:image/png;base64," + p["image"]) if p.get("image") else svg_uri(product_svg(p["name"], p["category"]))
+    return f'<img class="pimg" src="{src}" alt="{html.escape(p["name"])}">'
+
+
+BEAR_LOGO = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">'
+             '<circle cx="28" cy="34" r="18" fill="#8B5E3C"/><circle cx="92" cy="34" r="18" fill="#8B5E3C"/>'
+             '<circle cx="28" cy="34" r="9" fill="#F6B8B8"/><circle cx="92" cy="34" r="9" fill="#F6B8B8"/>'
+             '<circle cx="60" cy="66" r="44" fill="#A8764B" stroke="#5C3B26" stroke-width="3"/>'
+             '<ellipse cx="60" cy="82" rx="20" ry="15" fill="#F6E3CC"/><ellipse cx="60" cy="75" rx="7" ry="5" fill="#4B2E1E"/>'
+             '<path d="M60 80V86M52 88Q60 94 68 88" stroke="#4B2E1E" stroke-width="3" fill="none" stroke-linecap="round"/>'
+             '<circle cx="44" cy="60" r="4.5" fill="#4B2E1E"/><circle cx="76" cy="60" r="4.5" fill="#4B2E1E"/>'
+             '<circle cx="45.6" cy="58.4" r="1.6" fill="#fff"/><circle cx="77.6" cy="58.4" r="1.6" fill="#fff"/>'
+             '<ellipse cx="35" cy="76" rx="6" ry="3.5" fill="#F4A6A6" opacity=".8"/><ellipse cx="85" cy="76" rx="6" ry="3.5" fill="#F4A6A6" opacity=".8"/>'
+             '<path d="M44 108L60 100L76 108L60 116Z" fill="#E85D75" stroke="#5C3B26" stroke-width="2"/><circle cx="60" cy="108" r="4" fill="#F2C14E"/></svg>')
 
 
 # ======================================================================
@@ -250,6 +439,8 @@ def page_products():
     labels = ["➕ New product"] + [f"{p['sku']} — {p['name']}" for p in allp]
     i = st.selectbox("Select product", range(len(labels)), format_func=lambda k: labels[k])
     p = allp[i - 1] if i else {}
+    if p:
+        st.markdown(f'<div style="width:140px">{product_img(p)}</div>', unsafe_allow_html=True)
     with st.form(f"pf{i}"):
         a, b = st.columns(2)
         name = a.text_input("Product name", p.get("name", ""))
@@ -258,7 +449,7 @@ def page_products():
         category = a.selectbox("Category", CATEGORIES, index=cat_i)
         price = b.number_input(f"Unit price ({base})", min_value=0.0, value=float(D(p.get("price", 0))), step=1.0)
         stock = a.number_input("Available quantity", min_value=0, value=int(p.get("stock", 0)), step=1)
-        up = b.file_uploader("Image (optional)", type=["png", "jpg", "jpeg", "webp"])
+        up = b.file_uploader("Photo (optional — leave empty to use the built-in drawing)", type=["png", "jpg", "jpeg", "webp"])
         opts = st.text_area("Options (one group per line, add-on price in " + base + ")",
                             p.get("options", ""), placeholder="Size: M=0, L=8000\nTopping: None=0, Pearl=7000")
         if st.form_submit_button("💾 Save product", type="primary"):
@@ -571,14 +762,13 @@ def page_billing():
         cols = st.columns(3)
         for i, p in enumerate(prods):
             with cols[i % 3], st.container(border=True):
-                if p["image"]:
-                    st.image(base64.b64decode(p["image"]))
-                st.markdown(f"**{p['name']}**")
-                st.caption(f"{p['sku']} · stock {p['stock']}")
+                st.markdown(product_img(p) + f'<div class="pname">{html.escape(p["name"])}</div>'
+                            f'<span class="chip">{html.escape(p["sku"])}</span> '
+                            f'<span class="chip {"low" if p["stock"] <= 5 else "ok"}">Stock {p["stock"]}</span>', unsafe_allow_html=True)
                 for g, ch in parse_options(p["options"]).items():
                     st.selectbox(g, ch, key=f"o_{p['sku']}_{g}", format_func=lambda c: c[0] + (
                         f" (+{fmt(convert(c[1], base, cur, rates), cur)})" if c[1] else ""))
-                st.markdown(f"#### {fmt(convert(p['price'], base, cur, rates), cur)}")
+                st.markdown(f'<div class="price">{fmt(convert(p["price"], base, cur, rates), cur)}</div>', unsafe_allow_html=True)
                 st.button("➕ Add", key=f"a_{p['sku']}", on_click=add_product, args=(p, cur, base, rates),
                           disabled=p["stock"] <= 0)
         if not prods:
@@ -796,7 +986,7 @@ def page_settings():
             default_currency=a.selectbox("Default currency", list(CUR), index=list(CUR).index(S["default_currency"])),
             tax_pct=str(b.number_input("Default tax %", 0.0, 100.0, float(D(S["tax_pct"])), 0.5)),
             service_pct=str(a.number_input("Default service charge %", 0.0, 100.0, float(D(S["service_pct"])), 0.5)))
-        up = b.file_uploader("Shop logo (PNG/JPG)", type=["png", "jpg", "jpeg"])
+        up = b.file_uploader("Shop logo (PNG/JPG) — shown in the page header; a bear logo is used if empty", type=["png", "jpg", "jpeg"])
         rm = st.checkbox("Remove current logo")
         if st.form_submit_button("💾 Save shop settings", type="primary"):
             v["logo"] = "" if rm else (base64.b64encode(up.getvalue()).decode() if up else S["logo"])
@@ -840,7 +1030,12 @@ def main():
     st.set_page_config("POS Billing", "🧾", layout="wide")
     init_db()
     st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
-    st.sidebar.markdown("## 🧾 POS Billing")
+    S = get_settings()
+    logo = ("data:image/png;base64," + S["logo"]) if S["logo"] else svg_uri(BEAR_LOGO)
+    name = html.escape(S["shop_name"])
+    st.sidebar.markdown(f'<div class="sb"><img src="{logo}"><div>{name}</div></div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="hdr"><img src="{logo}"><div><div class="hn">{name}</div>'
+                f'<small>{html.escape(S["address"])} · {html.escape(S["phone"])}</small></div></div>', unsafe_allow_html=True)
     PAGES[st.sidebar.radio("Menu", list(PAGES), label_visibility="collapsed")]()
 
 
