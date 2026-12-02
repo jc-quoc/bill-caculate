@@ -1,0 +1,54 @@
+"""Decimal-safe money helpers, currency metadata and exchange rates."""
+import json
+import urllib.request
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+# code: (symbol, decimal places, name)
+CUR = {
+    "VND": ("₫", 0, "Vietnamese Dong"), "USD": ("$", 2, "US Dollar"), "EUR": ("€", 2, "Euro"),
+    "GBP": ("£", 2, "British Pound"), "JPY": ("¥", 0, "Japanese Yen"), "KRW": ("₩", 0, "South Korean Won"),
+    "SGD": ("S$", 2, "Singapore Dollar"), "THB": ("฿", 2, "Thai Baht"),
+    "AUD": ("A$", 2, "Australian Dollar"), "CAD": ("C$", 2, "Canadian Dollar"),
+}
+# Units of currency per 1 USD (approximate fallback values; edit in Settings).
+DEFAULT_RATES = {"USD": "1", "VND": "25400", "EUR": "0.92", "GBP": "0.79", "JPY": "150", "KRW": "1350",
+                 "SGD": "1.34", "THB": "35", "AUD": "1.52", "CAD": "1.36"}
+
+
+def D(v):
+    try:
+        return Decimal(str(v).replace(",", "")) if v not in (None, "") else Decimal(0)
+    except InvalidOperation:
+        return Decimal(0)
+
+
+def q(v, cur):
+    """Round to the currency's decimal convention (0 for VND/JPY/KRW, 2 otherwise)."""
+    return D(v).quantize(Decimal(1).scaleb(-CUR[cur][1]), ROUND_HALF_UP)
+
+
+def fmt(v, cur, symbol=True):
+    s = f"{q(v, cur):,.{CUR[cur][1]}f}"
+    if not symbol:
+        return s
+    return f"{s} ₫" if cur == "VND" else f"{CUR[cur][0]}{s}"
+
+
+def all_rates(settings):
+    return {**DEFAULT_RATES, **{k: str(v) for k, v in settings.get("rates", {}).items()}}
+
+
+def rate(rates, src, dst):
+    """How many `dst` units equal one `src` unit."""
+    return D(rates[dst]) / D(rates[src])
+
+
+def convert(v, src, dst, rates):
+    return q(D(v) * rate(rates, src, dst), dst)
+
+
+def fetch_live():
+    """Optional live rates (open.er-api.com, no key needed). Raises on failure."""
+    with urllib.request.urlopen("https://open.er-api.com/v6/latest/USD", timeout=8) as r:
+        data = json.load(r)["rates"]
+    return {c: str(data[c]) for c in CUR if c in data}
