@@ -1,0 +1,67 @@
+"""Dashboard. Different currencies are never summed unless the user picks a conversion currency."""
+from datetime import date
+from decimal import Decimal
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+import database as db
+from currency import CUR, D, all_rates, fmt
+
+
+def page_dashboard():
+    st.title("📊 Dashboard")
+    rows = db.q("SELECT * FROM orders WHERE status='Paid'")
+    if not rows:
+        st.info("No paid orders yet. Create your first order in Billing.")
+        return
+    rates = all_rates(db.settings())
+    df = pd.DataFrame(rows)
+    df["created_at"] = pd.to_datetime(df["created_at"])
+    today = df[df["created_at"].dt.date == date.today()]
+
+    st.subheader("Today (by currency)")
+    if today.empty:
+        st.caption("No sales today yet.")
+    for cur, g in today.groupby("currency"):
+        tot = sum((D(v) for v in g["total"]), Decimal(0))
+        a, b, c = st.columns(3)
+        a.metric(f"Total sales ({cur})", fmt(tot, cur))
+        b.metric("Orders", len(g))
+        c.metric("Average order value", fmt(tot / len(g), cur))
+
+    st.subheader("Charts")
+    present = sorted(df["currency"].unique())
+    mode = st.radio("Currency handling", ["Single currency", "Convert all to one currency"], horizontal=True)
+    if mode == "Single currency":
+        target = st.selectbox("Currency", present)
+        df = df[df["currency"] == target]
+        df["f"] = 1.0
+    else:
+        target = st.selectbox("Convert to", list(CUR))
+        df["f"] = df["currency"].map(lambda c: float(D(rates[target]) / D(rates[c])))
+        st.warning("Converted using the exchange rates saved in Settings: " +
+                   ", ".join(f"1 {c} = {float(D(rates[target]) / D(rates[c])):,.6g} {target}" for c in present if c != target))
+    df["amt"] = df["total"].map(lambda v: float(D(v))) * df["f"]
+
+    per = st.radio("Period", ["Daily", "Weekly", "Monthly"], horizontal=True)
+    rule = {"Daily": "D", "Weekly": "W", "Monthly": "MS"}[per]
+    ts = df.set_index("created_at")["amt"].resample(rule).sum().reset_index()
+    st.plotly_chart(px.bar(ts, x="created_at", y="amt", labels={"created_at": "", "amt": f"Sales ({target})"},
+                           title=f"{per} sales ({target})"))
+
+    items = pd.DataFrame([dict(name=i["name"].split(" (")[0], category=i.get("category", "Other Products"),
+                               qty=i["qty"], amt=float(D(i["total"])) * f)
+                          for it, f in zip(df["items"], df["f"]) for i in __import__("json").loads(it)])
+    if not items.empty:
+        a, b = st.columns(2)
+        best = items.groupby("name")["qty"].sum().nlargest(10).reset_index()
+        a.plotly_chart(px.bar(best, x="qty", y="name", orientation="h", title="Best-selling products (units)",
+                              labels={"qty": "Units", "name": ""}).update_yaxes(autorange="reversed"))
+        cat = items.groupby("category")["amt"].sum().reset_index()
+        b.plotly_chart(px.pie(cat, names="category", values="amt", title=f"Sales by category ({target})"))
+
+    st.subheader("Sales by currency (native amounts, not combined)")
+    full = pd.DataFrame(rows)
+    out = [dict(Currency=c, Orders=len(g), Sales=fmt(sum((D(v) for v in g["total"]), Decimal(0)), c))
+           for c, g in full.groupby("currency")]
+    st.dataframe(pd.DataFrame(out), hide_index=True)
