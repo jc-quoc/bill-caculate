@@ -1,0 +1,101 @@
+"""Product catalog: queries and the Products page."""
+import base64
+import pandas as pd
+import streamlit as st
+import database as db
+from currency import D, q, fmt
+
+CATEGORIES = ["Milk Tea", "Coffee", "Donut", "Ladyfinger Biscuits", "Cakes & Pastries", "Bakery",
+              "Soft Drinks", "Desserts", "Other Products"]
+
+
+def parse_options(text):
+    """'Size: M=0, L=8000' (one group per line) -> {'Size': [('M', 0), ('L', 8000)]}; add-ons are in base currency."""
+    out = {}
+    for line in (text or "").splitlines():
+        if ":" not in line:
+            continue
+        g, v = line.split(":", 1)
+        ch = []
+        for part in v.split(","):
+            if part.strip():
+                lab, _, add = part.partition("=")
+                ch.append((lab.strip(), D(add or 0)))
+        if ch:
+            out[g.strip()] = ch
+    return out
+
+
+def search(text="", cat="All"):
+    sql, a = "SELECT * FROM products WHERE 1=1", []
+    if text:
+        sql += " AND (name LIKE ? OR sku LIKE ?)"
+        a += [f"%{text}%"] * 2
+    if cat != "All":
+        sql += " AND category=?"
+        a.append(cat)
+    return db.q(sql + " ORDER BY category,name", a)
+
+
+def page_products():
+    S = db.settings()
+    base = S["default_currency"]
+    st.title("📦 Products")
+    c1, c2 = st.columns([3, 2])
+    text = c1.text_input("Search by name or SKU")
+    cat = c2.selectbox("Category", ["All"] + CATEGORIES)
+    rows = search(text, cat)
+    if rows:
+        st.caption(f"Prices are stored in the shop currency ({base}). Edit price or stock in the table, then save.")
+        df = pd.DataFrame(rows)[["sku", "name", "category", "price", "stock"]]
+        df["price"] = df["price"].map(lambda v: float(D(v)))
+        ed = st.data_editor(df, disabled=["sku", "name", "category"], hide_index=True, key=f"pq_{text}_{cat}",
+                            column_config={"price": st.column_config.NumberColumn(min_value=0.0),
+                                           "stock": st.column_config.NumberColumn(min_value=0, step=1)})
+        if st.button("💾 Save price / stock changes"):
+            for r in ed.itertuples():
+                db.x("UPDATE products SET price=?, stock=? WHERE sku=?", (str(q(r.price, base)), int(r.stock), r.sku))
+            st.toast("Changes saved", icon="✅")
+            st.rerun()
+    else:
+        st.info("No products match your filters.")
+
+    st.subheader("Add / edit product")
+    allp = db.q("SELECT * FROM products ORDER BY name")
+    labels = ["➕ New product"] + [f"{p['sku']} — {p['name']}" for p in allp]
+    i = st.selectbox("Select product", range(len(labels)), format_func=lambda k: labels[k])
+    p = allp[i - 1] if i else {}
+    with st.form(f"pf{i}"):
+        a, b = st.columns(2)
+        name = a.text_input("Product name", p.get("name", ""))
+        sku = b.text_input("SKU / code", p.get("sku", ""))
+        cat_i = CATEGORIES.index(p["category"]) if p.get("category") in CATEGORIES else 0
+        category = a.selectbox("Category", CATEGORIES, index=cat_i)
+        price = b.number_input(f"Unit price ({base})", min_value=0.0, value=float(D(p.get("price", 0))), step=1.0)
+        stock = a.number_input("Available quantity", min_value=0, value=int(p.get("stock", 0)), step=1)
+        up = b.file_uploader("Image (optional)", type=["png", "jpg", "jpeg", "webp"])
+        opts = st.text_area("Options (one group per line, add-on price in " + base + ")",
+                            p.get("options", ""), placeholder="Size: M=0, L=8000\nTopping: None=0, Pearl=7000")
+        if st.form_submit_button("💾 Save product", type="primary"):
+            sku, name = sku.strip(), name.strip()
+            dup = db.q("SELECT 1 FROM products WHERE sku=? AND id<>?", (sku, p.get("id", -1)))
+            if not name or not sku:
+                st.error("Name and SKU are required.")
+            elif sku.upper() == "CUSTOM" or dup:
+                st.error("This SKU is already used or reserved.")
+            else:
+                img = base64.b64encode(up.getvalue()).decode() if up else p.get("image", "")
+                vals = (sku, name, category, str(q(price, base)), int(stock), img, opts)
+                if p:
+                    db.x("UPDATE products SET sku=?,name=?,category=?,price=?,stock=?,image=?,options=? WHERE id=?",
+                         vals + (p["id"],))
+                else:
+                    db.x("INSERT INTO products(sku,name,category,price,stock,image,options) VALUES(?,?,?,?,?,?,?)", vals)
+                st.toast("Product saved", icon="✅")
+                st.rerun()
+    if p:
+        ok = st.checkbox(f"I confirm I want to delete “{p['name']}” (past orders are not affected)")
+        if st.button("🗑 Delete product", disabled=not ok):
+            db.x("DELETE FROM products WHERE id=?", (p["id"],))
+            st.toast("Product deleted", icon="🗑")
+            st.rerun()
