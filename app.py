@@ -1,15 +1,19 @@
 """
-Multi-Currency POS Billing & Receipt Generator — single-file version.
+Multi-Currency POS Billing & Receipt Generator — single-file version (+ password-protected Owner area).
 
 Run:   pip install streamlit pandas plotly reportlab openpyxl
        streamlit run app.py
 """
 import base64
+import hashlib
+import hmac
 import html
 import io
 import json
+import secrets
 import sqlite3
 import textwrap
+import time
 import unicodedata
 import urllib.request
 from urllib.parse import quote
@@ -290,12 +294,13 @@ PAYMENTS = ["Cash", "Credit Card", "Debit Card", "Bank Transfer", "QR Payment", 
 DEFAULTS = {"shop_name": "Sweet Corner Café & Bakery", "address": "123 Nguyen Hue, District 1, Ho Chi Minh City",
             "phone": "+84 28 1234 5678", "email": "hello@sweetcorner.vn", "tax_id": "", "logo": "",
             "thanks": "Thank you! See you again.", "cashier": "Cashier 1", "default_currency": "VND",
-            "tax_pct": "0", "service_pct": "0", "prefix": "R", "rates": {}}
+            "tax_pct": "0", "service_pct": "0", "prefix": "R", "rates": {},
+            "owner_salt": "", "owner_hash": "", "lock_pages": False}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY, sku TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
   category TEXT NOT NULL, price TEXT NOT NULL CHECK(CAST(price AS REAL)>=0),
-  stock INTEGER NOT NULL DEFAULT 0 CHECK(stock>=0), image TEXT DEFAULT '', options TEXT DEFAULT '');
+  stock INTEGER NOT NULL DEFAULT 0 CHECK(stock>=0), image TEXT DEFAULT '', options TEXT DEFAULT '', cost TEXT DEFAULT '0');
 CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY, receipt_no TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL,
   cashier TEXT, customer TEXT, payment_method TEXT, currency TEXT, base_currency TEXT, rate TEXT, subtotal TEXT,
   discount TEXT, service TEXT, tax TEXT, other TEXT, total TEXT, received TEXT, change_due TEXT,
@@ -348,6 +353,9 @@ def dbx(sql, args=()):
 def init_db():
     with conn() as c:
         c.executescript(SCHEMA)
+        # migration for databases created before the Owner area existed: add the cost-price column
+        if "cost" not in [r[1] for r in c.execute("PRAGMA table_info(products)")]:
+            c.execute("ALTER TABLE products ADD COLUMN cost TEXT DEFAULT '0'")
         if not c.execute("SELECT 1 FROM products LIMIT 1").fetchone():
             c.executemany("INSERT INTO products(sku,name,category,price,stock,options) VALUES(?,?,?,?,?,?)",
                           [(a, b, cat, str(p), s, o) for a, b, cat, p, s, o in SAMPLE])
@@ -920,10 +928,8 @@ def page_dashboard():
 
 
 # ======================================================================
-# ORDERS, SETTINGS, MAIN
+# ORDERS, SETTINGS
 # ======================================================================
-
-
 def page_orders():
     st.title("🧾 Order history")
     rows = dbq("SELECT * FROM orders ORDER BY id DESC")
@@ -946,13 +952,12 @@ def page_orders():
     st.dataframe(show, hide_index=True)
     a, b = st.columns(2)
     a.download_button("⬇ Export CSV", show.to_csv(index=False).encode("utf-8-sig"), "orders.csv", "text/csv")
-    import json
     items = pd.DataFrame([dict(receipt_no=r["receipt_no"], currency=r["currency"], **i)
                           for _, r in f.iterrows() for i in json.loads(r["items"])])
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
-        show.to_excel(xw, "Orders", index=False)
-        items.to_excel(xw, "Items", index=False)
+        show.to_excel(xw, sheet_name="Orders", index=False)
+        items.to_excel(xw, sheet_name="Items", index=False)
     b.download_button("⬇ Export Excel", buf.getvalue(), "orders.xlsx",
                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     if f.empty:
@@ -1022,8 +1027,285 @@ def page_settings():
             st.rerun()
 
 
+# ======================================================================
+# OWNER AREA (password protected): profit, costs, stock value, cashiers, security, backup
+# ======================================================================
+PERIODS = ["Today", "Last 7 days", "Last 30 days", "This month", "All time"]
+OCOLS = ["receipt_no", "created_at", "cashier", "payment", "status", "currency", "total_native", "total", "net", "cost"]
+ICOLS = ["created_at", "status", "name", "sku", "category", "qty", "revenue", "cost"]
+
+
+def _hash_pw(pw, salt=None):
+    salt = salt or secrets.token_hex(16)
+    return salt, hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), 200_000).hex()
+
+
+def _check_pw(pw, S):
+    return bool(S["owner_hash"]) and hmac.compare_digest(_hash_pw(pw, S["owner_salt"])[1], S["owner_hash"])
+
+
+def owner_gate():
+    """True when the owner is logged in; otherwise shows the setup / login form and returns False."""
+    ss, S = st.session_state, get_settings()
+    if ss.get("owner_ok"):
+        return True
+    st.title("👑 Owner area")
+    if not S["owner_hash"]:
+        st.info("First time here: create the owner password. Only the person who knows it can open this area.")
+        with st.form("owner_setup"):
+            p1 = st.text_input("New owner password (at least 6 characters)", type="password")
+            p2 = st.text_input("Repeat password", type="password")
+            if st.form_submit_button("🔐 Create password", type="primary"):
+                if len(p1) < 6:
+                    st.error("The password must have at least 6 characters.")
+                elif p1 != p2:
+                    st.error("The two passwords do not match.")
+                else:
+                    salt, h = _hash_pw(p1)
+                    save_settings({"owner_salt": salt, "owner_hash": h})
+                    ss.owner_ok = True
+                    st.rerun()
+        return False
+    wait = int(ss.get("owner_lock", 0) - time.time())
+    if wait > 0:
+        st.error(f"Too many wrong attempts. Please try again in {wait} s.")
+        return False
+    with st.form("owner_login"):
+        pw = st.text_input("Owner password", type="password")
+        if st.form_submit_button("🔓 Unlock", type="primary"):
+            if _check_pw(pw, S):
+                ss.owner_ok, ss.owner_fail = True, 0
+                st.rerun()
+            ss.owner_fail = ss.get("owner_fail", 0) + 1
+            if ss.owner_fail >= 5:
+                ss.owner_lock, ss.owner_fail = time.time() + 60, 0
+            st.error("Wrong password.")
+    st.caption("Forgot it? Stop the app and run: DELETE FROM settings WHERE k IN ('owner_hash','owner_salt'); "
+               "in pos.db (any SQLite tool), then open this page again to set a new password.")
+    return False
+
+
+def owner_data():
+    """All orders / order lines converted to the shop currency with the rate saved on each order.
+    Profit = net sales (subtotal - discounts) - current cost price x quantity. Tax, service and fees are excluded."""
+    costs = {p["sku"]: D(p["cost"]) for p in dbq("SELECT sku, cost FROM products")}
+    orders, items = [], []
+    for r in dbq("SELECT * FROM orders"):
+        rt = D(r["rate"])
+        rt = rt if rt > 0 else Decimal(1)
+        cost = Decimal(0)
+        for it in json.loads(r["items"]):
+            c = costs.get(it["sku"], Decimal(0)) * int(it["qty"])
+            cost += c
+            items.append(dict(created_at=r["created_at"], status=r["status"], name=it["name"].split(" (")[0], sku=it["sku"],
+                              category=it.get("category", ""), qty=int(it["qty"]), revenue=float(D(it["total"]) / rt),
+                              cost=float(c)))
+        orders.append(dict(receipt_no=r["receipt_no"], created_at=r["created_at"], cashier=r["cashier"] or "-",
+                           payment=r["payment_method"], status=r["status"], currency=r["currency"],
+                           total_native=float(D(r["total"])), total=float(D(r["total"]) / rt),
+                           net=float((D(r["subtotal"]) - D(r["discount"])) / rt), cost=float(cost)))
+    o, i = pd.DataFrame(orders, columns=OCOLS), pd.DataFrame(items, columns=ICOLS)
+    for df in (o, i):
+        df["created_at"] = pd.to_datetime(df["created_at"])
+    o["profit"] = o["net"] - o["cost"]
+    return o, i
+
+
+def _in_period(df, label):
+    if df.empty:
+        return df
+    t, now = df["created_at"], pd.Timestamp.now()
+    if label == "Today":
+        return df[t.dt.date == date.today()]
+    if label == "Last 7 days":
+        return df[t >= now - pd.Timedelta(days=7)]
+    if label == "Last 30 days":
+        return df[t >= now - pd.Timedelta(days=30)]
+    if label == "This month":
+        return df[(t.dt.year == now.year) & (t.dt.month == now.month)]
+    return df
+
+
+def owner_overview(o, base, period):
+    paid, void = _in_period(o[o["status"] == "Paid"], period), _in_period(o[o["status"] == "Void"], period)
+    if paid.empty and void.empty:
+        st.info("No orders in this period.")
+        return
+    f = lambda v: fmt(v, base)
+    net, profit = paid["net"].sum(), paid["profit"].sum()
+    a = st.columns(4)
+    a[0].metric("Revenue (incl. tax & fees)", f(paid["total"].sum()))
+    a[1].metric("Net sales", f(net))
+    a[2].metric("Estimated profit", f(profit), delta=f"{(profit / net * 100) if net else 0:.1f}% margin", delta_color="off")
+    a[3].metric("Paid orders", len(paid))
+    b = st.columns(4)
+    b[0].metric("Average order", f(paid["total"].mean() if len(paid) else 0))
+    b[1].metric("Cost of goods", f(paid["cost"].sum()))
+    b[2].metric("Voided orders", len(void))
+    b[3].metric("Voided value", f(void["total"].sum()))
+    if paid.empty:
+        return
+    ts = paid.set_index("created_at")[["total", "profit"]].resample("D").sum().reset_index()
+    st.plotly_chart(px.bar(ts, x="created_at", y=["total", "profit"], barmode="group", title=f"Revenue and profit per day ({base})",
+                           labels={"value": f"Amount ({base})", "variable": "", "created_at": ""}))
+    c1, c2 = st.columns(2)
+    pay = paid.groupby("payment")["total"].sum().reset_index()
+    c1.plotly_chart(px.pie(pay, names="payment", values="total", title="Revenue by payment method"))
+    nat = paid.groupby("currency").agg(orders=("receipt_no", "count"), total=("total_native", "sum")).reset_index()
+    nat["total"] = [fmt(t, c) for t, c in zip(nat["total"], nat["currency"])]
+    c2.markdown("**Takings by currency (as paid by customers)**")
+    c2.dataframe(nat.rename(columns={"currency": "Currency", "orders": "Orders", "total": "Takings"}), hide_index=True)
+
+
+def owner_costs(items, base, period):
+    st.subheader("Cost price per product")
+    st.caption(f"Cost of one unit in {base}. Only the owner sees this; cashiers never do. "
+               "Profit figures use the cost prices saved here today.")
+    prods = dbq("SELECT sku, name, category, price, cost FROM products ORDER BY category, name")
+    if prods:
+        df = pd.DataFrame(prods)
+        df["price"] = df["price"].map(lambda v: float(D(v)))
+        df["cost"] = df["cost"].map(lambda v: float(D(v)))
+        df["margin_%"] = ((df["price"] - df["cost"]) / df["price"].where(df["price"] > 0) * 100).round(1)
+        missing = int((df["cost"] <= 0).sum())
+        if missing:
+            st.warning(f"{missing} product(s) have no cost price yet, so their profit is overstated.")
+        ed = st.data_editor(df, hide_index=True, key="own_cost_ed", disabled=["sku", "name", "category", "price", "margin_%"],
+                            column_config={"cost": st.column_config.NumberColumn(f"cost ({base})", min_value=0.0)})
+        if st.button("💾 Save cost prices"):
+            for r in ed.itertuples():
+                dbx("UPDATE products SET cost=? WHERE sku=?", (str(q(r.cost, base)), r.sku))
+            st.toast("Cost prices saved", icon="✅")
+            st.rerun()
+    st.subheader("Profit by product")
+    it = _in_period(items[items["status"] == "Paid"], period)
+    if it.empty:
+        st.info("No sales in this period.")
+        return
+    g = it.groupby("name").agg(units=("qty", "sum"), revenue=("revenue", "sum"), cost=("cost", "sum")).reset_index()
+    g["profit"] = g["revenue"] - g["cost"]
+    g = g.sort_values("profit", ascending=False)
+    g["margin_%"] = (g["profit"] / g["revenue"].where(g["revenue"] > 0) * 100).round(1)
+    st.caption("Revenue here is the line total after item discounts, before any order-level discount, tax or fees.")
+    st.dataframe(g.round(CUR[base][1]), hide_index=True)
+    st.plotly_chart(px.bar(g.head(10), x="profit", y="name", orientation="h", title=f"Top 10 products by profit ({base})",
+                           labels={"profit": f"Profit ({base})", "name": ""}).update_yaxes(autorange="reversed"))
+
+
+def owner_stock(base):
+    prods = dbq("SELECT * FROM products ORDER BY category, name")
+    if not prods:
+        st.info("No products yet.")
+        return
+    df = pd.DataFrame(prods)
+    df["price"] = df["price"].map(lambda v: float(D(v)))
+    df["cost"] = df["cost"].map(lambda v: float(D(v)))
+    df["at_cost"], df["at_retail"] = df["cost"] * df["stock"], df["price"] * df["stock"]
+    a = st.columns(4)
+    a[0].metric("Units in stock", int(df["stock"].sum()))
+    a[1].metric("Stock value at cost", fmt(df["at_cost"].sum(), base))
+    a[2].metric("Stock value at retail", fmt(df["at_retail"].sum(), base))
+    a[3].metric("Potential profit", fmt(df["at_retail"].sum() - df["at_cost"].sum(), base))
+    th = st.slider("Low-stock threshold (units)", 0, 50, 5)
+    low = df[df["stock"] <= th][["sku", "name", "category", "stock"]].sort_values("stock")
+    st.subheader(f"Needs restocking ({len(low)})")
+    if low.empty:
+        st.success("Nothing is below the threshold.")
+    else:
+        st.dataframe(low, hide_index=True)
+    cat = df.groupby("category")["at_retail"].sum().reset_index()
+    st.plotly_chart(px.pie(cat, names="category", values="at_retail", title=f"Stock value by category (retail, {base})"))
+
+
+def owner_staff(o, base, period):
+    paid, void = _in_period(o[o["status"] == "Paid"], period), _in_period(o[o["status"] == "Void"], period)
+    if paid.empty and void.empty:
+        st.info("No orders in this period.")
+        return
+    if not paid.empty:
+        g = paid.groupby("cashier").agg(orders=("receipt_no", "count"), revenue=("total", "sum"), profit=("profit", "sum")).reset_index()
+        g["average_order"] = g["revenue"] / g["orders"]
+        g["voided"] = g["cashier"].map(void.groupby("cashier").size()).fillna(0).astype(int)
+        st.subheader(f"Sales by cashier ({base})")
+        st.dataframe(g.round(CUR[base][1]), hide_index=True)
+        hr = paid.groupby(paid["created_at"].dt.hour)["total"].sum().reindex(range(24), fill_value=0).reset_index()
+        hr.columns = ["hour", "revenue"]
+        st.plotly_chart(px.bar(hr, x="hour", y="revenue", title=f"Revenue by hour of day ({base})",
+                               labels={"hour": "Hour", "revenue": f"Revenue ({base})"}))
+    st.subheader("Voided orders")
+    if void.empty:
+        st.caption("No voided orders in this period.")
+    else:
+        v = void[["receipt_no", "created_at", "cashier", "total_native", "currency"]]
+        st.dataframe(v.rename(columns={"total_native": "total"}), hide_index=True)
+        st.caption("Cashier = the person who created the order.")
+
+
+def owner_security(S):
+    st.subheader("Change owner password")
+    with st.form("owner_pw"):
+        cur = st.text_input("Current password", type="password")
+        n1 = st.text_input("New password (at least 6 characters)", type="password")
+        n2 = st.text_input("Repeat new password", type="password")
+        if st.form_submit_button("🔐 Change password", type="primary"):
+            if not _check_pw(cur, S):
+                st.error("The current password is wrong.")
+            elif len(n1) < 6 or n1 != n2:
+                st.error("The new password must have at least 6 characters and match in both boxes.")
+            else:
+                salt, h = _hash_pw(n1)
+                save_settings({"owner_salt": salt, "owner_hash": h})
+                st.success("Password changed.")
+    st.subheader("Protect other pages")
+    lock = st.checkbox("Also require the owner password for Dashboard and Settings", value=S["lock_pages"],
+                       help="Billing, Orders and Products stay open for cashiers.")
+    if lock != S["lock_pages"]:
+        save_settings({"lock_pages": lock})
+        st.rerun()
+    st.subheader("Backup")
+    st.caption("Download regularly and keep the file somewhere safe: it contains every order, product and setting.")
+    c1, c2 = st.columns(2)
+    c1.download_button("⬇ Download full database (pos.db)", DB.read_bytes(), f"pos_backup_{date.today():%Y%m%d}.db",
+                       "application/octet-stream")
+    rows = dbq("SELECT receipt_no, created_at, cashier, customer, payment_method, currency, subtotal, discount, service, tax, "
+               "other, total, status FROM orders ORDER BY id")
+    if rows:
+        c2.download_button("⬇ All orders (CSV)", pd.DataFrame(rows).to_csv(index=False).encode("utf-8-sig"),
+                           f"all_orders_{date.today():%Y%m%d}.csv", "text/csv")
+
+
+def page_owner():
+    if not owner_gate():
+        return
+    S = get_settings()
+    base = S["default_currency"]
+    a, b = st.columns([5, 1])
+    a.title("👑 Owner area")
+    if b.button("🔒 Lock"):
+        st.session_state.owner_ok = False
+        st.rerun()
+    st.caption(f"Private figures for the shop owner. Money is shown in the shop currency ({base}), converted with the rate saved on each order.")
+    orders, items = owner_data()
+    period = st.radio("Period", PERIODS, horizontal=True, key="own_period")
+    t = st.tabs(["📈 Overview", "💰 Costs & profit", "📦 Stock value", "👥 Cashiers", "🔐 Security & backup"])
+    with t[0]:
+        owner_overview(orders, base, period)
+    with t[1]:
+        owner_costs(items, base, period)
+    with t[2]:
+        owner_stock(base)
+    with t[3]:
+        owner_staff(orders, base, period)
+    with t[4]:
+        owner_security(S)
+
+
+# ======================================================================
+# MAIN
+# ======================================================================
 PAGES = {"🛒 Billing": page_billing, "🧾 Orders": page_orders, "📦 Products": page_products,
-         "📊 Dashboard": page_dashboard, "⚙️ Settings": page_settings}
+         "📊 Dashboard": page_dashboard, "⚙️ Settings": page_settings, "👑 Owner": page_owner}
+OWNER_LOCKED = ("📊 Dashboard", "⚙️ Settings")   # protected only when "lock_pages" is switched on in the Owner area
 
 
 def main():
@@ -1036,7 +1318,12 @@ def main():
     st.sidebar.markdown(f'<div class="sb"><img src="{logo}"><div>{name}</div></div>', unsafe_allow_html=True)
     st.markdown(f'<div class="hdr"><img src="{logo}"><div><div class="hn">{name}</div>'
                 f'<small>{html.escape(S["address"])} · {html.escape(S["phone"])}</small></div></div>', unsafe_allow_html=True)
-    PAGES[st.sidebar.radio("Menu", list(PAGES), label_visibility="collapsed")]()
+    choice = st.sidebar.radio("Menu", list(PAGES), label_visibility="collapsed")
+    if st.session_state.get("owner_ok"):
+        st.sidebar.caption("👑 Owner mode is on")
+    if choice in OWNER_LOCKED and S["lock_pages"] and not owner_gate():
+        return
+    PAGES[choice]()
 
 
 if __name__ == "__main__":
