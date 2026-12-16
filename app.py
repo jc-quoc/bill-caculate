@@ -1,12 +1,12 @@
 """
 Multi-Currency POS Billing & Receipt Generator — single-file version
-(+ password-protected Owner area + Gemini AI Assistant chatbox).
+(+ password-protected Owner area + floating Gemini chat bubble).
 
 Run:   pip install -r requirements.txt
        set the Gemini key (pick ONE):
          - environment variable  GEMINI_API_KEY=your_key        (Windows PowerShell: $env:GEMINI_API_KEY="your_key")
          - .streamlit/secrets.toml  ->  GEMINI_API_KEY = "your_key"
-         - or paste it in the "AI Assistant" page (kept only for that browser session)
+         - or paste it in the chat bubble (⚙️ Tùy chọn) — kept only for that browser session
        streamlit run app.py
 
 Optional: GEMINI_MODEL=<model id> overrides the default model (gemini-3.5-flash-lite); the chat page also has a model dropdown.
@@ -82,6 +82,28 @@ div[data-testid="stVerticalBlockBorderWrapper"] { border-radius:20px; border-col
 .chip.ok { background:#CDEBCB; color:#2F6B34; } .chip.low { background:#F8C9C9; color:#9B2C2C; }
 .price { font-size:1.2rem; font-weight:800; color:#B5532F; margin:6px 0; }
 @media (max-width: 1100px) { .totalbox .big { font-size:1.6rem; } .hdr .hn { font-size:1.3rem; } }
+/* ---- floating chat bubble ---- */
+.st-key-chatfab { position:fixed !important; right:22px; bottom:22px; z-index:1000010; width:auto !important; }
+.st-key-chatfab [data-testid="stPopover"] { width:auto !important; }
+.st-key-chatfab button { width:64px; height:64px; min-height:64px !important; padding:0 !important; border-radius:50% !important;
+  background:linear-gradient(135deg,#8B5E3C,#B07A4F) !important; border:3px solid #FFF6E9 !important;
+  box-shadow:0 8px 22px rgba(92,59,38,.45); transition:.15s; }
+.st-key-chatfab button:hover { transform:scale(1.08); filter:brightness(1.08); }
+.st-key-chatfab button svg, .st-key-chatfab button [data-testid="stIconMaterial"] { display:none !important; }
+.st-key-chatfab button p { font-size:1.9rem !important; margin:0 !important; line-height:1 !important; color:#fff !important; }
+div[data-baseweb="popover"]:has([data-testid="stPopoverBody"]) { position:fixed !important; top:auto !important; left:auto !important;
+  right:22px !important; bottom:100px !important; transform:none !important; z-index:1000020 !important; }
+[data-testid="stPopoverBody"] { width:min(430px, calc(100vw - 28px)) !important; max-width:none !important;
+  max-height:calc(100vh - 130px) !important; overflow:auto; border-radius:22px !important; background:#FFF6E9 !important;
+  border:2px solid #D9A066 !important; box-shadow:0 14px 40px rgba(92,59,38,.35); }
+[data-testid="stPopoverBody"], [data-testid="stPopoverBody"] * { color:#4B2E1E; }
+[data-testid="stPopoverBody"] [data-testid="stForm"] { border:none !important; padding:0 !important; }
+[data-testid="stPopoverBody"] [data-testid="stChatMessage"] { padding:.4rem .6rem; }
+[data-testid="stPopoverBody"] [data-baseweb="input"] > div, [data-testid="stPopoverBody"] [data-baseweb="select"] > div { background:#FFFDF8 !important; }
+[data-testid="stPopoverBody"] input { -webkit-text-fill-color:#4B2E1E; }
+[data-testid="stMainBlockContainer"] { padding-bottom:110px; }
+.chat-title { font-weight:700; font-size:1.15rem; color:#5C3B26; margin-bottom:6px; }
+.chat-title small { font-weight:600; font-size:.7rem; background:#F6E3CC; padding:2px 8px; border-radius:99px; margin-left:6px; }
 /* keep the main area readable even when the browser / OS is in dark mode */
 [data-testid="stMain"] [data-testid="stWidgetLabel"], [data-testid="stMain"] [data-testid="stWidgetLabel"] *,
 [data-testid="stMain"] [data-testid="stExpander"] summary, [data-testid="stMain"] [data-testid="stExpander"] summary * { color:#5C3B26 !important; }
@@ -1281,7 +1303,7 @@ def owner_security(S):
                 st.success("Password changed.")
     st.subheader("Protect other pages")
     lock = st.checkbox("Also require the owner password for Dashboard and Settings", value=S["lock_pages"],
-                       help="Billing, Orders, Products and the AI Assistant stay open for cashiers.")
+                       help="Billing, Orders, Products and the chat bubble stay open for cashiers.")
     if lock != S["lock_pages"]:
         save_settings({"lock_pages": lock})
         st.rerun()
@@ -1366,7 +1388,7 @@ How the app works (for how-to questions):
 
 def gemini_key():
     """Key typed in this session > environment variable > Streamlit secrets."""
-    k = st.session_state.get("gem_key_saved") or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    k = (st.session_state.get("gem_key_in") or "").strip() or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not k:
         try:
             k = st.secrets.get("GEMINI_API_KEY", "")
@@ -1490,77 +1512,101 @@ def ask_chat(text):
     st.session_state.chat_pending = text
 
 
-def page_chat():
+def chat_panel():
+    """Everything inside the floating chat bubble (rendered inside st.popover)."""
     ss = st.session_state
     ss.setdefault("chat", [])
-    st.title("🤖 Trợ lý AI")
-    st.caption(f"Hỏi về doanh thu, tồn kho, sản phẩm hoặc cách dùng app. Chạy bằng Google Gemini ({ss.get('chat_model', GEMINI_MODEL)}). "
-               "Trợ lý chỉ đọc dữ liệu: không thể sửa đơn hàng, giá hay tồn kho. "
-               "Số liệu sản phẩm, tồn kho và doanh thu (không có tên khách hàng) được gửi tới Google để trả lời.")
+    key = gemini_key()
+    shown_model = ss.get("chat_model", GEMINI_MODEL)
+    st.markdown(f'<div class="chat-title">🐻 Trợ lý AI <small>{html.escape(shown_model)}</small></div>', unsafe_allow_html=True)
 
-    with st.expander("🔑 API key & tùy chọn", expanded=not gemini_key()):
-        if gemini_key() and not ss.get("gem_key_saved"):
+    hist = st.container(height=330, border=False)
+    with hist:
+        if not ss.chat:
+            st.markdown("Xin chào! 👋 Mình có thể giúp bạn xem doanh thu, tồn kho, gợi ý khuyến mãi "
+                        "hoặc hướng dẫn cách dùng app.")
+        for m in ss.chat:
+            with st.chat_message(m["role"], avatar="🐻" if m["role"] == "assistant" else "🧑"):
+                st.markdown(m["text"])
+
+    if not key:
+        st.warning("Chưa có API key. Mở mục ⚙️ Tùy chọn bên dưới để nhập.")
+    if not ss.chat:
+        cols = st.columns(2)
+        for i, (label, text) in enumerate(QUICK_PROMPTS):
+            cols[i % 2].button(label, key=f"qp_{i}", on_click=ask_chat, args=(text,), disabled=not key)
+
+    with st.form("chat_form", clear_on_submit=True):
+        a, b = st.columns([5, 1])
+        typed = a.text_input("Câu hỏi", placeholder="Hỏi về doanh thu, tồn kho, khuyến mãi…",
+                             label_visibility="collapsed", disabled=not key)
+        sent = b.form_submit_button("➤", disabled=not key)
+
+    with st.expander("⚙️ Tùy chọn", expanded=not key):
+        if key and not (ss.get("gem_key_in") or "").strip():
             st.success("Đã nạp API key từ biến môi trường / Secrets.")
-        typed = st.text_input("Gemini API key (chỉ giữ trong phiên trình duyệt này, không lưu vào database)",
-                              type="password", key="gem_key_in", placeholder="AIza…")
-        if typed.strip():
-            ss.gem_key_saved = typed.strip()
+        st.text_input("Gemini API key (chỉ giữ trong phiên này, không lưu vào database)", type="password",
+                      key="gem_key_in", placeholder="AIza…")
         model = st.selectbox("Model", MODEL_CHOICES, key="chat_model",
                              help="Flash-Lite: rẻ và nhanh nhất. 3.8 Flash: thông minh hơn nhưng chậm hơn và tốn token hơn.")
-        c = st.columns(3)
-        level = c[0].selectbox("Mức suy nghĩ", thinking_levels(model), index=0, key=f"chat_level_{model}",
-                               help="low = trả lời nhanh nhất; high = suy luận sâu hơn (chậm hơn, tốn token hơn).")
+        level = st.selectbox("Mức suy nghĩ", thinking_levels(model), index=0, key=f"chat_level_{model}",
+                             help="Thấp = trả lời nhanh nhất; cao = suy luận sâu hơn (chậm hơn, tốn token hơn).")
         use_owner = False
         if ss.get("owner_ok"):
-            use_owner = c[1].checkbox("Chia sẻ dữ liệu của chủ quán (giá vốn, lợi nhuận)", key="chat_owner",
-                                      help="Cho trợ lý xem giá vốn và lợi nhuận. Chỉ dùng được khi khu vực Owner đang mở khóa.")
+            use_owner = st.checkbox("Chia sẻ dữ liệu của chủ quán (giá vốn, lợi nhuận)", key="chat_owner",
+                                    help="Chỉ dùng được khi khu vực Owner đang mở khóa.")
         else:
-            c[1].caption("Giá vốn và lợi nhuận chỉ được chia sẻ khi khu vực Owner đang mở khóa.")
-        if c[2].button("🧹 Xóa cuộc trò chuyện", disabled=not ss.chat):
+            st.caption("Giá vốn và lợi nhuận chỉ được chia sẻ khi khu vực Owner đang mở khóa.")
+        st.caption("Trợ lý chỉ đọc dữ liệu, không sửa được đơn hàng, giá hay tồn kho. Số liệu sản phẩm, tồn kho và doanh thu "
+                   "(không có tên khách hàng) được gửi tới Google Gemini để trả lời.")
+        if st.button("🧹 Xóa cuộc trò chuyện", key="chat_clear", disabled=not ss.chat):
             ss.chat = []
             st.rerun()
     key = gemini_key()
 
-    if not ss.chat:
-        st.markdown("**Thử hỏi:**")
-        for col, (label, text) in zip(st.columns(len(QUICK_PROMPTS)), QUICK_PROMPTS):
-            col.button(label, key=f"qp_{label}", on_click=ask_chat, args=(text,), disabled=not key)
+    if ss.chat:   # scroll the message list to the newest message (the changing comment forces the script to re-run)
+        components.html(f"<!--{len(ss.chat)}--><script>setTimeout(function(){{try{{var m=window.parent.document."
+                        "querySelectorAll('[data-testid=\"stChatMessage\"]');if(m.length){m[m.length-1]."
+                        "scrollIntoView({block:'end'});}}}}catch(e){{}}}},150);</script>", height=0)
 
-    for m in ss.chat:
-        with st.chat_message(m["role"], avatar="🐻" if m["role"] == "assistant" else "🧑"):
-            st.markdown(m["text"])
-
-    typed_q = st.chat_input("Hỏi về doanh thu, tồn kho, khuyến mãi…" if key else "Nhập Gemini API key ở trên để bắt đầu chat",
-                            disabled=not key)
-    prompt = (ss.pop("chat_pending", None) or typed_q or "").strip()[:CHAT_MAX_CHARS]
+    prompt = (ss.pop("chat_pending", None) or (typed if sent else "") or "").strip()[:CHAT_MAX_CHARS]
     if not prompt or not key:
         return
 
     ss.chat.append({"role": "user", "text": prompt})
-    with st.chat_message("user", avatar="🧑"):
-        st.markdown(prompt)
     reply = ""
-    with st.chat_message("assistant", avatar="🐻"):
-        try:
-            ctx = shop_context(owner=bool(use_owner and ss.get("owner_ok")))
-            reply = st.write_stream(gemini_stream(key, model, ss.chat, ctx, level))
-            if not reply or not reply.strip():
-                st.warning("Gemini trả về câu trả lời rỗng (có thể bị bộ lọc an toàn chặn). Hãy thử hỏi lại bằng cách khác.")
+    with hist:
+        with st.chat_message("user", avatar="🧑"):
+            st.markdown(prompt)
+        with st.chat_message("assistant", avatar="🐻"):
+            try:
+                ctx = shop_context(owner=bool(use_owner and ss.get("owner_ok")))
+                reply = st.write_stream(gemini_stream(key, model, ss.chat, ctx, level))
+                if not reply or not reply.strip():
+                    st.warning("Gemini trả về câu trả lời rỗng (có thể bị bộ lọc an toàn chặn). Hãy thử hỏi lại bằng cách khác.")
+                    reply = ""
+            except Exception as e:
+                st.error(explain_error(e, model))
                 reply = ""
-        except Exception as e:
-            st.error(explain_error(e, model))
-            reply = ""
     if reply:
         ss.chat.append({"role": "assistant", "text": reply})
+        st.rerun()      # refresh so the quick-prompt buttons disappear and the list scrolls down
     else:
         ss.chat.pop()   # drop the unanswered question so the history keeps alternating user / assistant
+
+
+def chat_bubble():
+    """Round chat button fixed in the bottom-right corner of every page; opens the chat panel."""
+    with st.container(key="chatfab"):
+        with st.popover("💬", help="Trợ lý AI"):
+            chat_panel()
 
 
 # ======================================================================
 # MAIN
 # ======================================================================
 PAGES = {"🛒 Billing": page_billing, "🧾 Orders": page_orders, "📦 Products": page_products,
-         "📊 Dashboard": page_dashboard, "🤖 Trợ lý AI": page_chat, "⚙️ Settings": page_settings, "👑 Owner": page_owner}
+         "📊 Dashboard": page_dashboard, "⚙️ Settings": page_settings, "👑 Owner": page_owner}
 OWNER_LOCKED = ("📊 Dashboard", "⚙️ Settings")   # protected only when "lock_pages" is switched on in the Owner area
 
 
@@ -1577,9 +1623,10 @@ def main():
     choice = st.sidebar.radio("Menu", list(PAGES), label_visibility="collapsed")
     if st.session_state.get("owner_ok"):
         st.sidebar.caption("👑 Owner mode is on")
-    if choice in OWNER_LOCKED and S["lock_pages"] and not owner_gate():
-        return
-    PAGES[choice]()
+    blocked = choice in OWNER_LOCKED and S["lock_pages"] and not owner_gate()
+    if not blocked:
+        PAGES[choice]()
+    chat_bubble()   # floating bubble, available on every page
 
 
 if __name__ == "__main__":
