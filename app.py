@@ -9,7 +9,7 @@ Run:   pip install -r requirements.txt
          - or paste it in the "AI Assistant" page (kept only for that browser session)
        streamlit run app.py
 
-Optional: GEMINI_MODEL=<model id> overrides the default model (gemini-3.8-flash).
+Optional: GEMINI_MODEL=<model id> overrides the default model (gemini-3.5-flash-lite); the chat page also has a model dropdown.
 """
 import base64
 import hashlib
@@ -1312,21 +1312,28 @@ def page_owner():
 # ======================================================================
 # AI ASSISTANT (Gemini chatbox)
 # ======================================================================
-# Model id: change it here, or set the GEMINI_MODEL environment variable.
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+# Default model id: change it here, or set GEMINI_MODEL (environment variable / Streamlit secret).
+# The chat page also has a dropdown to switch between MODEL_CHOICES on the fly.
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+MODEL_CHOICES = list(dict.fromkeys([GEMINI_MODEL, "gemini-3.5-flash-lite", "gemini-3.8-flash"]))
 CHAT_MAX_MESSAGES = 20          # how many recent messages are sent to the model each turn
 CHAT_MAX_CHARS = 2000           # longest question accepted
-THINKING_LEVELS = ["low", "medium", "high"]
+
+
+def thinking_levels(model):
+    """Flash-Lite models also accept 'minimal' (and use it by default); the others start at 'low'."""
+    return ["minimal", "low", "medium", "high"] if "lite" in model else ["low", "medium", "high"]
+
 QUICK_PROMPTS = [
-    ("📈 Today's sales", "Summarise today's sales for me."),
-    ("📦 Low stock", "Which products are low on stock and should I restock first?"),
-    ("🔥 Best sellers", "What are my best-selling products in the last 30 days?"),
-    ("🎁 Promo ideas", "Suggest 3 promotion or combo ideas based on my menu and recent sales."),
+    ("📈 Doanh thu hôm nay", "Tóm tắt doanh thu hôm nay giúp mình."),
+    ("📦 Sắp hết hàng", "Sản phẩm nào sắp hết hàng và nên nhập thêm trước?"),
+    ("🔥 Bán chạy nhất", "Sản phẩm nào bán chạy nhất trong 30 ngày qua?"),
+    ("🎁 Ý tưởng khuyến mãi", "Gợi ý 3 chương trình khuyến mãi hoặc combo dựa trên thực đơn và doanh số gần đây."),
 ]
 SYSTEM_PROMPT = """You are the built-in assistant of a small shop's point-of-sale (POS) app, talking to the shop's staff.
 
 Rules:
-- Reply in the same language as the user's latest message (for example Vietnamese if they write Vietnamese).
+- Reply in Vietnamese by default. Only if the user's latest message is clearly written in another language, or they ask for another language, reply in that language.
 - For facts about this shop (products, prices, stock, sales) use ONLY the SHOP DATA below. If something is not in the data, say you don't have it. Never invent products, prices or numbers.
 - Always state the currency next to money amounts. Do not convert currencies unless asked; if asked, use the exchange rates in the data.
 - You are read-only: you cannot create orders or change prices or stock. When the user wants to do something, explain the steps in the app instead.
@@ -1432,7 +1439,7 @@ def shop_context(owner=False):
     return "\n".join(L)
 
 
-def gemini_stream(key, history, context, level):
+def gemini_stream(key, model, history, context, level):
     """Yield the model's answer chunk by chunk (history = [{'role': 'user'|'assistant', 'text': str}])."""
     from google.genai import types
     client = gem_client(key)
@@ -1445,24 +1452,24 @@ def gemini_stream(key, history, context, level):
         cfg = types.GenerateContentConfig(**kw, thinking_config=types.ThinkingConfig(thinking_level=level))
     except Exception:   # older google-genai without thinking_level
         cfg = types.GenerateContentConfig(**kw)
-    for chunk in client.models.generate_content_stream(model=GEMINI_MODEL, contents=contents, config=cfg):
+    for chunk in client.models.generate_content_stream(model=model, contents=contents, config=cfg):
         if chunk.text:
             yield chunk.text
 
 
-def explain_error(e):
+def explain_error(e, model):
     m, low = str(e), str(e).lower()
     if isinstance(e, ImportError):
-        return "The Gemini library is missing. Run:  pip install google-genai"
+        return "Thiếu thư viện Gemini. Hãy thêm google-genai vào requirements.txt (hoặc chạy: pip install google-genai)."
     if "api key" in low or "api_key" in low or "unauthenticated" in low or "401" in m or "403" in m or "permission" in low:
-        return "Gemini rejected the API key. Check that it is correct and that the Gemini API is enabled for it."
+        return "Gemini từ chối API key. Hãy kiểm tra key đã nhập đủ và đúng chưa."
     if "429" in m or "quota" in low or "resource_exhausted" in low or "rate limit" in low:
-        return "Gemini rate limit or quota reached. Wait a moment and try again, or check your plan and billing."
+        return "Đã chạm giới hạn lượt dùng hoặc hạn mức của Gemini. Đợi một lát rồi thử lại, hoặc kiểm tra gói và thanh toán."
     if "404" in m or "not found" in low:
-        return f"Model “{GEMINI_MODEL}” was not found for this key. Set the GEMINI_MODEL environment variable to a model you can use."
+        return f"Không tìm thấy model “{model}” với key này. Hãy chọn model khác trong ô Model."
     if "timed out" in low or "connection" in low or "resolve" in low or "network" in low:
-        return "Could not reach Gemini. Please check the internet connection."
-    return f"Gemini request failed: {m[:300]}"
+        return "Không kết nối được tới Gemini. Hãy kiểm tra mạng."
+    return f"Yêu cầu tới Gemini bị lỗi: {m[:300]}"
 
 
 def ask_chat(text):
@@ -1472,34 +1479,36 @@ def ask_chat(text):
 def page_chat():
     ss = st.session_state
     ss.setdefault("chat", [])
-    st.title("🤖 AI Assistant")
-    st.caption(f"Ask about sales, stock, products or how to use the app. Powered by Google Gemini ({GEMINI_MODEL}). "
-               "The assistant is read-only: it can't change orders, prices or stock. "
-               "Product, stock and sales figures (no customer names) are sent to Google to answer.")
+    st.title("🤖 Trợ lý AI")
+    st.caption(f"Hỏi về doanh thu, tồn kho, sản phẩm hoặc cách dùng app. Chạy bằng Google Gemini ({ss.get('chat_model', GEMINI_MODEL)}). "
+               "Trợ lý chỉ đọc dữ liệu: không thể sửa đơn hàng, giá hay tồn kho. "
+               "Số liệu sản phẩm, tồn kho và doanh thu (không có tên khách hàng) được gửi tới Google để trả lời.")
 
-    with st.expander("🔑 API key & options", expanded=not gemini_key()):
+    with st.expander("🔑 API key & tùy chọn", expanded=not gemini_key()):
         if gemini_key() and not ss.get("gem_key_saved"):
-            st.success("API key loaded from the environment / secrets.")
-        typed = st.text_input("Gemini API key (kept only for this browser session, never saved to the database)",
+            st.success("Đã nạp API key từ biến môi trường / Secrets.")
+        typed = st.text_input("Gemini API key (chỉ giữ trong phiên trình duyệt này, không lưu vào database)",
                               type="password", key="gem_key_in", placeholder="AIza…")
         if typed.strip():
             ss.gem_key_saved = typed.strip()
+        model = st.selectbox("Model", MODEL_CHOICES, key="chat_model",
+                             help="Flash-Lite: rẻ và nhanh nhất. 3.8 Flash: thông minh hơn nhưng chậm hơn và tốn token hơn.")
         c = st.columns(3)
-        level = c[0].selectbox("Thinking level", THINKING_LEVELS, index=0, key="chat_level",
-                               help="low = fastest answers; high = deeper reasoning (slower, uses more tokens).")
+        level = c[0].selectbox("Mức suy nghĩ", thinking_levels(model), index=0, key=f"chat_level_{model}",
+                               help="low = trả lời nhanh nhất; high = suy luận sâu hơn (chậm hơn, tốn token hơn).")
         use_owner = False
         if ss.get("owner_ok"):
-            use_owner = c[1].checkbox("Share owner-only data (costs, profit)", key="chat_owner",
-                                      help="Lets the assistant see cost prices and profit. Only available while the Owner area is unlocked.")
+            use_owner = c[1].checkbox("Chia sẻ dữ liệu của chủ quán (giá vốn, lợi nhuận)", key="chat_owner",
+                                      help="Cho trợ lý xem giá vốn và lợi nhuận. Chỉ dùng được khi khu vực Owner đang mở khóa.")
         else:
-            c[1].caption("Cost and profit data are shared only when the Owner area is unlocked.")
-        if c[2].button("🧹 Clear chat", disabled=not ss.chat):
+            c[1].caption("Giá vốn và lợi nhuận chỉ được chia sẻ khi khu vực Owner đang mở khóa.")
+        if c[2].button("🧹 Xóa cuộc trò chuyện", disabled=not ss.chat):
             ss.chat = []
             st.rerun()
     key = gemini_key()
 
     if not ss.chat:
-        st.markdown("**Try asking:**")
+        st.markdown("**Thử hỏi:**")
         for col, (label, text) in zip(st.columns(len(QUICK_PROMPTS)), QUICK_PROMPTS):
             col.button(label, key=f"qp_{label}", on_click=ask_chat, args=(text,), disabled=not key)
 
@@ -1507,7 +1516,7 @@ def page_chat():
         with st.chat_message(m["role"], avatar="🐻" if m["role"] == "assistant" else "🧑"):
             st.markdown(m["text"])
 
-    typed_q = st.chat_input("Ask about sales, stock, promotions…" if key else "Add a Gemini API key above to start chatting",
+    typed_q = st.chat_input("Hỏi về doanh thu, tồn kho, khuyến mãi…" if key else "Nhập Gemini API key ở trên để bắt đầu chat",
                             disabled=not key)
     prompt = (ss.pop("chat_pending", None) or typed_q or "").strip()[:CHAT_MAX_CHARS]
     if not prompt or not key:
@@ -1520,12 +1529,12 @@ def page_chat():
     with st.chat_message("assistant", avatar="🐻"):
         try:
             ctx = shop_context(owner=bool(use_owner and ss.get("owner_ok")))
-            reply = st.write_stream(gemini_stream(key, ss.chat, ctx, level))
+            reply = st.write_stream(gemini_stream(key, model, ss.chat, ctx, level))
             if not reply or not reply.strip():
-                st.warning("Gemini returned an empty answer (it may have been blocked by a safety filter). Try rephrasing.")
+                st.warning("Gemini trả về câu trả lời rỗng (có thể bị bộ lọc an toàn chặn). Hãy thử hỏi lại bằng cách khác.")
                 reply = ""
         except Exception as e:
-            st.error(explain_error(e))
+            st.error(explain_error(e, model))
             reply = ""
     if reply:
         ss.chat.append({"role": "assistant", "text": reply})
@@ -1537,7 +1546,7 @@ def page_chat():
 # MAIN
 # ======================================================================
 PAGES = {"🛒 Billing": page_billing, "🧾 Orders": page_orders, "📦 Products": page_products,
-         "📊 Dashboard": page_dashboard, "🤖 AI Assistant": page_chat, "⚙️ Settings": page_settings, "👑 Owner": page_owner}
+         "📊 Dashboard": page_dashboard, "🤖 Trợ lý AI": page_chat, "⚙️ Settings": page_settings, "👑 Owner": page_owner}
 OWNER_LOCKED = ("📊 Dashboard", "⚙️ Settings")   # protected only when "lock_pages" is switched on in the Owner area
 
 
