@@ -82,6 +82,20 @@ div[data-testid="stVerticalBlockBorderWrapper"] { border-radius:20px; border-col
 .chip.ok { background:#CDEBCB; color:#2F6B34; } .chip.low { background:#F8C9C9; color:#9B2C2C; }
 .price { font-size:1.2rem; font-weight:800; color:#B5532F; margin:6px 0; }
 @media (max-width: 1100px) { .totalbox .big { font-size:1.6rem; } .hdr .hn { font-size:1.3rem; } }
+/* keep the main area readable even when the browser / OS is in dark mode */
+[data-testid="stMain"] [data-testid="stWidgetLabel"], [data-testid="stMain"] [data-testid="stWidgetLabel"] *,
+[data-testid="stMain"] [data-testid="stExpander"] summary, [data-testid="stMain"] [data-testid="stExpander"] summary * { color:#5C3B26 !important; }
+[data-testid="stMain"] [data-testid="stCaptionContainer"], [data-testid="stMain"] [data-testid="stCaptionContainer"] * { color:#7A5B45 !important; }
+[data-testid="stMain"] [data-testid="stExpander"] details { background:#FFFDF8; border:1px solid #EBCFA9; border-radius:16px; }
+[data-testid="stMain"] [data-baseweb="select"] *, [data-testid="stMain"] [data-baseweb="input"] input,
+[data-testid="stMain"] textarea { color:#4B2E1E !important; -webkit-text-fill-color:#4B2E1E; }
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"], [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] * { color:#4B2E1E !important; }
+[data-testid="stBottom"], [data-testid="stBottom"] > div, [data-testid="stBottomBlockContainer"] { background:transparent !important; }
+[data-testid="stChatInput"] { background:#FFFDF8 !important; border:2px solid #D9A066; border-radius:18px; }
+[data-testid="stChatInput"] > div, [data-testid="stChatInput"] [data-baseweb="textarea"], [data-testid="stChatInput"] [data-baseweb="base-input"] { background:transparent !important; }
+[data-testid="stChatInput"] textarea { color:#4B2E1E !important; -webkit-text-fill-color:#4B2E1E; background:transparent !important; }
+[data-testid="stChatInput"] textarea::placeholder { color:#9A7B63 !important; -webkit-text-fill-color:#9A7B63; }
+[data-testid="stChatInput"] button { background:#B07A4F !important; color:#fff !important; border-radius:12px; }
 """.replace("__PAW__", PAW_URI)
 
 INK = "#4B2E1E"
